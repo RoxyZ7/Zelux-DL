@@ -44,6 +44,8 @@ pub struct VideoOptions {
     /// Proxy URL (`http://`, `https://`, `socks5://` ...) for yt-dlp and tool downloads.
     #[serde(deserialize_with = "empty_as_none")]
     pub proxy: Option<String>,
+    /// Hosts that connect directly, bypassing [`Self::proxy`] (wildcards allowed).
+    pub proxy_bypass: Vec<String>,
     /// Use an ffmpeg found on PATH instead of downloading a managed copy.
     pub prefer_system_ffmpeg: bool,
     /// `-N` for yt-dlp fragment downloads.
@@ -64,6 +66,7 @@ impl Default for VideoOptions {
             cookies_from_browser: None,
             user_agent: None,
             proxy: None,
+            proxy_bypass: Vec::new(),
             prefer_system_ffmpeg: true,
             concurrent_fragments: 8,
             delete_temp_inputs: true,

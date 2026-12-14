@@ -34,6 +34,8 @@ Copy-Item (Join-Path $root "unregister-context-menu.bat") $stage
 Remove-Item -Force $zip -ErrorAction SilentlyContinue
 # tar.exe (Windows 10+) writes portable forward-slash paths; Compress-Archive on PS 5.1 does not.
 $bsdtar = Join-Path $env:SystemRoot "System32\tar.exe"   # not Git's GNU tar, which can't write zips
-& $bsdtar -a -c -f $zip -C $stage .
+# Passing top-level entries (not ".") avoids a "./" root directory entry that Windows File Explorer treats as empty.
+$items = Get-ChildItem -Force -Name $stage
+& $bsdtar -a -c -f $zip -C $stage @items
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $zip)) { throw "tar failed to create $zip" }
 Write-Host "portable: $zip"

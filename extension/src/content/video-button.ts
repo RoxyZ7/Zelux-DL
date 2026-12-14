@@ -205,6 +205,8 @@ export class VideoButton {
     document.removeEventListener('contextmenu', this.onContextMenu, true);
     document.removeEventListener('yt-navigate-finish', this.onNavigate);
     window.removeEventListener('popstate', this.onNavigate);
+    const nav = (window as unknown as { navigation?: EventTarget }).navigation;
+    nav?.removeEventListener('navigatesuccess', this.onNavigate);
     this.hide(true);
     this.host?.remove();
     this.host = null;

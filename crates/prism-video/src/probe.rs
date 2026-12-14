@@ -9,7 +9,7 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Result, VideoError};
+use crate::error::{Result, VideoError, redact_proxy_credentials};
 use crate::model::{RequestContext, VideoOptions};
 use crate::process::{self, Spawned};
 use crate::progress::{LineEvent, Stage, YtProgress, parse_line};
@@ -26,6 +26,19 @@ pub struct ToolPaths {
 
 /// Arguments shared by every yt-dlp call: ignore user config, tool locations, proxy, browser cookies.
 pub fn global_args(tools: &ToolPaths, opts: &VideoOptions) -> Vec<String> {
+    global_args_with_proxy(tools, opts, opts.proxy.as_deref())
+}
+
+/// Like [`global_args`], but omits `--proxy` when `url` matches [`VideoOptions::proxy_bypass`].
+pub fn global_args_for(tools: &ToolPaths, opts: &VideoOptions, url: &str) -> Vec<String> {
+    global_args_with_proxy(tools, opts, proxy_for_url(opts, url))
+}
+
+fn global_args_with_proxy(
+    tools: &ToolPaths,
+    opts: &VideoOptions,
+    proxy: Option<&str>,
+) -> Vec<String> {
     let mut a = vec!["--ignore-config".to_string()];
     if let Some(ff) = &tools.ffmpeg {
         // Pass the directory when ffprobe sits next to ffmpeg so yt-dlp finds both.
@@ -41,15 +54,109 @@ pub fn global_args(tools: &ToolPaths, opts: &VideoOptions) -> Vec<String> {
         a.push("--js-runtimes".into());
         a.push(format!("deno:{}", deno.to_string_lossy()));
     }
-    if let Some(p) = &opts.proxy {
+    if let Some(p) = proxy {
         a.push("--proxy".into());
-        a.push(p.clone());
+        a.push(p.to_string());
     }
     if let Some(b) = &opts.cookies_from_browser {
         a.push("--cookies-from-browser".into());
         a.push(b.clone());
     }
     a
+}
+
+fn host_matches_bypass(host: &str, pattern: &str) -> bool {
+    let host = host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    let mut pat = pattern.trim().to_ascii_lowercase();
+    if pat.is_empty() || host.is_empty() {
+        return false;
+    }
+    if pat == "<local>" {
+        return !host.contains('.') || host == "localhost" || host == "127.0.0.1" || host == "::1";
+    }
+    if let Some((_, rest)) = pat.split_once("://") {
+        pat = rest.to_string();
+    }
+    if let Some((h, _)) = pat.split_once('/') {
+        pat = h.to_string();
+    }
+    if let Some((h, port)) = pat.rsplit_once(':')
+        && port.chars().all(|c| c.is_ascii_digit())
+    {
+        pat = h.to_string();
+    }
+    if pat == "*" {
+        return true;
+    }
+    if let Some(suffix) = pat.strip_prefix("*.") {
+        return host == suffix || host.ends_with(&format!(".{suffix}"));
+    }
+    if let Some(suffix) = pat.strip_prefix('.') {
+        return host == suffix || host.ends_with(&format!(".{suffix}"));
+    }
+    if pat.contains('*') || pat.contains('?') {
+        return wildcard_match(&pat, &host);
+    }
+    host == pat || host.ends_with(&format!(".{pat}"))
+}
+
+fn wildcard_match(pat: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pat.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti, mut star, mut match_ti) = (0usize, 0usize, None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            match_ti = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Returns the configured proxy URL unless `url`'s host matches [`VideoOptions::proxy_bypass`].
+pub fn proxy_for_url<'a>(opts: &'a VideoOptions, url: &str) -> Option<&'a str> {
+    let proxy = opts.proxy.as_deref()?;
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string));
+    if let Some(h) = host
+        && opts.proxy_bypass.iter().any(|p| host_matches_bypass(&h, p))
+    {
+        return None;
+    }
+    Some(proxy)
+}
+
+/// Formats `proxy_bypass` entries into a `NO_PROXY` environment value.
+pub(crate) fn no_proxy_env(bypass: &[String]) -> Option<String> {
+    let entries: Vec<String> = bypass
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if let Some(rest) = s.strip_prefix("*.") {
+                format!(".{rest}")
+            } else {
+                s.to_string()
+            }
+        })
+        .collect();
+    (!entries.is_empty()).then(|| entries.join(","))
 }
 
 pub(crate) fn is_youtube(url: &str) -> bool {
@@ -331,19 +438,29 @@ pub(crate) fn sweep_stale_cookie_files() {
 
 fn last_error(stderr: &str) -> String {
     let errs: Vec<&str> = stderr.lines().filter(|l| l.starts_with("ERROR:")).collect();
-    if let Some(e) = errs.last() {
-        return e.trim_start_matches("ERROR:").trim().to_string();
-    }
-    stderr
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("unknown error")
-        .to_string()
+    let msg = if let Some(e) = errs.last() {
+        e.trim_start_matches("ERROR:").trim().to_string()
+    } else {
+        stderr
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("unknown error")
+            .to_string()
+    };
+    redact_proxy_credentials(&msg)
 }
 
-pub(crate) async fn run_probe_json(ytdlp: &Path, args: Vec<String>) -> Result<String> {
-    let out = process::run_capture(Tool::YtDlp, ytdlp, &args, Duration::from_secs(300)).await?;
+pub(crate) async fn run_probe_json(
+    ytdlp: &Path,
+    args: Vec<String>,
+    no_proxy: Option<&str>,
+) -> Result<String> {
+    let envs: Vec<(&str, &str)> = no_proxy
+        .map(|v| vec![("NO_PROXY", v), ("no_proxy", v)])
+        .unwrap_or_default();
+    let out =
+        process::run_capture_env(Tool::YtDlp, ytdlp, &args, envs, Duration::from_secs(300)).await?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() || stdout.trim().is_empty() {
         return Err(VideoError::ToolFailed {
@@ -375,11 +492,15 @@ pub(crate) fn redirect_url(json: &str) -> Option<String> {
 pub(crate) async fn run_job(
     ytdlp: &Path,
     args: Vec<String>,
+    no_proxy: Option<&str>,
     progress: UnboundedSender<YtProgress>,
     cancel: CancellationToken,
 ) -> Result<PathBuf> {
     let mut cmd = process::command(ytdlp);
     cmd.args(&args);
+    if let Some(np) = no_proxy {
+        cmd.env("NO_PROXY", np).env("no_proxy", np);
+    }
     let mut sp = Spawned::spawn(&mut cmd)?;
     let stdout = sp.child.stdout.take().expect("piped");
     let stderr = sp.child.stderr.take().expect("piped");
@@ -430,7 +551,9 @@ pub(crate) async fn run_job(
                     Some(LineEvent::Progress(p)) => { let _ = progress.send(p); }
                     Some(LineEvent::FinalPath(p)) => final_path = Some(p),
                     Some(LineEvent::Error(e)) => errors.push(e),
-                    Some(LineEvent::Warning(w)) => tracing::debug!("yt-dlp warning: {w}"),
+                    Some(LineEvent::Warning(w)) => {
+                        tracing::debug!("yt-dlp warning: {}", redact_proxy_credentials(&w))
+                    }
                     None => {
                         if !line.trim().is_empty() {
                             tail.push(line);
@@ -450,11 +573,13 @@ pub(crate) async fn run_job(
         st = sp.child.wait() => st?,
     };
     if !status.success() {
-        let message = errors
-            .last()
-            .cloned()
-            .or_else(|| tail.last().cloned())
-            .unwrap_or_else(|| "unknown error".into());
+        let message = redact_proxy_credentials(
+            &errors
+                .last()
+                .cloned()
+                .or_else(|| tail.last().cloned())
+                .unwrap_or_else(|| "unknown error".into()),
+        );
         return Err(VideoError::ToolFailed {
             tool: Tool::YtDlp,
             code: status.code(),

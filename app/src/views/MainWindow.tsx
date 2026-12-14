@@ -6,6 +6,7 @@ import { Icon } from "../design/icons";
 import { actions } from "../lib/actions";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
+import { dedupeUrls } from "../lib/present";
 import { useApp } from "../lib/store";
 import { toast, useUi } from "../lib/ui";
 import { BottomPane } from "./BottomPane";
@@ -17,6 +18,7 @@ import { Onboarding } from "./Onboarding";
 import { PostActionBanner } from "./PostActionBanner";
 import { Sheets } from "./Sheets";
 import { Sidebar } from "./Sidebar";
+import { StatisticsView } from "./StatisticsView";
 import { StatusBar } from "./StatusBar";
 import { TitleRow } from "./TitleRow";
 import { UpdateBanner } from "./UpdateBanner";
@@ -29,9 +31,11 @@ const isTyping = (target: EventTarget | null) => {
 };
 
 export function MainWindow() {
+  const viewKind = useApp((s) => s.view.kind);
   const bottomOpen = useUi((s) => s.bottomOpen);
   const bottomHeight = useUi((s) => s.bottomHeight);
   const dragOver = useUi((s) => s.dragOver);
+  const sidebarCollapsed = useUi((s) => s.sidebarCollapsed);
   // Settings › Appearance › "Compact view": just the list (no sidebar, details pane or tips).
   const compact = useApp((s) => s.settings?.appearance.compactView ?? false);
   const detailsOpen = bottomOpen && !compact;
@@ -43,15 +47,19 @@ export function MainWindow() {
     api.mainWindowStartsVisible().then((visible) => visible !== false && show(), show);
   }, []);
 
-  // Settings › General › "Remove downloads whose files were deleted": checked again whenever the
-  // window comes to the front (files are usually deleted while Prism is in the background).
+  // Refresh deleted/missing finished files on focus (files are usually moved/deleted outside the app).
   useEffect(() => {
     let last = 0;
     const check = () => {
-      if (!useApp.getState().settings?.general.removeDeletedFiles || Date.now() - last < 10_000) return;
+      if (Date.now() - last < 5_000) return;
       last = Date.now();
-      void api.removeDeletedFiles().catch(() => {});
+      if (useApp.getState().settings?.general.removeDeletedFiles) {
+        void api.removeDeletedFiles().catch(() => {});
+      } else {
+        void api.refreshMissingFiles().catch(() => {});
+      }
     };
+    check();
     window.addEventListener("focus", check);
     return () => window.removeEventListener("focus", check);
   }, []);
@@ -90,17 +98,29 @@ export function MainWindow() {
   };
 
   return (
-    <div className={compact ? "win canvas win--compact" : "win canvas"} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+    <div
+      className={compact ? "win canvas win--compact" : "win canvas"}
+      data-sidebar={!compact && sidebarCollapsed ? "collapsed" : "expanded"}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       {!compact && <Sidebar />}
       <main className="sheet" style={{ ["--bottom-h" as string]: detailsOpen ? `${bottomHeight}px` : "0px" }}>
         <Toolbar />
-        <TitleRow />
+        {viewKind !== "statistics" && <TitleRow />}
         <div className="banner-stack">
           <UpdateBanner />
           {!compact && <ConnectBanner onOpen={() => useUi.getState().openSheet({ kind: "settings", section: "browser" })} />}
         </div>
-        <DownloadTable />
-        {!compact && <BottomPane />}
+        {viewKind === "statistics" ? (
+          <StatisticsView />
+        ) : (
+          <>
+            <DownloadTable />
+            {!compact && <BottomPane />}
+          </>
+        )}
         <StatusBar />
       </main>
       <PostActionBanner />
@@ -159,11 +179,14 @@ function useCoreNotifications() {
         if (e.type === "failed") toast(t("Download failed"), { kind: "error", body: `${e.payload.fileName}${e.payload.error ? ` — ${e.payload.error}` : ""}` });
         else if (e.type === "queueFinished") toast(t("{name} finished", { name: e.payload.name }), { kind: "success" });
         else if (e.type === "notify") toast(e.payload.title, { body: e.payload.body });
-        else if (e.type === "clipboardUrls" && e.payload.length)
+        else if (e.type === "clipboardUrls" && e.payload.length) {
+          const parsed = dedupeUrls(e.payload);
+          const allYt = parsed.yt.length > 1 && parsed.other.length === 0;
           toast(e.payload.length > 1 ? t("{count} links copied", { count: e.payload.length }) : t("Link copied"), {
-            body: e.payload[0],
-            action: { label: t("Download"), run: () => (e.payload.length > 1 ? void api.batchFromText(e.payload.join("\n")).then((b) => api.openWindow("batch", b.id)) : void actions.addUrl(e.payload[0])) },
+            body: allYt ? t("YouTube links ({count})", { count: parsed.yt.length }) : e.payload[0],
+            action: { label: t("Download"), run: () => void actions.openUrls(e.payload) },
           });
+        }
       }).then((u) => (off = u)),
     );
     return () => off?.();

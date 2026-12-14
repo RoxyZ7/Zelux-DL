@@ -81,6 +81,8 @@ pub struct FileOptions {
     pub chunked: bool,
     /// Authentication requirement (`auth=basic|digest`).
     pub auth: AuthMode,
+    /// Unrequested `Content-Encoding` (`ce=gzip|deflate|corrupt_gzip`).
+    pub content_encoding: Option<String>,
     /// For `/expiring/...` routes: lifetime of the URL after its first request (`ttl_ms=2000`).
     pub ttl: Option<Duration>,
 }
@@ -104,6 +106,7 @@ impl Default for FileOptions {
             content_type: "application/octet-stream".into(),
             chunked: false,
             auth: AuthMode::None,
+            content_encoding: None,
             ttl: None,
         }
     }
@@ -144,6 +147,7 @@ impl FileOptions {
                         other => return Err(format!("bad auth {other:?}")),
                     }
                 }
+                "ce" => self.content_encoding = Some(v.clone()),
                 "ttl_ms" => {
                     self.ttl = Some(Duration::from_millis(
                         v.parse().map_err(|_| format!("bad ttl_ms {v:?}"))?,

@@ -1,9 +1,10 @@
-//! `prism-native-host` — started by browsers through native messaging, or by
-//! the installer/app with `register` / `unregister` / `status`.
+//! `zeluxdl-native-host` — started by browsers through native messaging, by
+//! AI clients via `mcp`, or by scripts/installers via CLI subcommands.
 
 use prism_native_host::args::{self, Invocation};
+use prism_native_host::cli;
 use prism_native_host::registration::{self, Locations, RegisterOptions};
-use prism_native_host::{CHROME_EXTENSION_ID, FIREFOX_EXTENSION_ID, host};
+use prism_native_host::{CHROME_EXTENSION_ID, FIREFOX_EXTENSION_ID, host, mcp};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -29,6 +30,8 @@ fn main() -> ExitCode {
     };
     match inv {
         Invocation::Host { caller } => ExitCode::from(host::run(caller) as u8),
+        Invocation::Mcp => ExitCode::from(mcp::run() as u8),
+        Invocation::Cli(action) => ExitCode::from(cli::run(action) as u8),
         Invocation::Help => {
             println!("{}", args::USAGE);
             ExitCode::SUCCESS

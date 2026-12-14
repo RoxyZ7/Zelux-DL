@@ -36,31 +36,43 @@ export function ProgressBar({ value, state, size, label }: { value: number | nul
 }
 
 /** 28 px type tile, or a 44×28 thumbnail for media with artwork. */
-export const FileTile = memo(function FileTile({ item, size = 28, thumbWidth = 44, previewUrl, duration, onPreview }: { item: Pick<DownloadItem, "fileName" | "kind" | "category" | "media">; size?: number; thumbWidth?: number; previewUrl?: string | null; duration?: number | null; onPreview?: () => void }) {
+export const FileTile = memo(function FileTile({ item, size = 28, thumbWidth = 44, previewUrl, duration, onPreview }: { item: Pick<DownloadItem, "fileName" | "kind" | "category" | "media" | "fileMissing">; size?: number; thumbWidth?: number; previewUrl?: string | null; duration?: number | null; onPreview?: () => void }) {
   const [previewFailed, setPreviewFailed] = useState(false);
   useEffect(() => setPreviewFailed(false), [previewUrl]);
   const thumb = item.media?.thumbnail || youtubeThumbnail(item.kind, item.media?.pageUrl);
   const thumbDuration = item.media?.duration ?? duration;
+  const missing = !!item.fileMissing;
+
+  let tile: React.ReactNode;
   if (thumb) {
     const thumbStyle = { width: thumbWidth, height: size, backgroundImage: `url("${thumb}")` };
     const contents = thumbDuration ? <span className="thumb__dur">{formatClock(thumbDuration)}</span> : null;
-    if (onPreview) return <button type="button" className="thumb thumb--button" style={thumbStyle} aria-label={item.fileName} onClick={onPreview}>{contents}</button>;
-    return (
+    tile = onPreview ? (
+      <button type="button" className="thumb thumb--button" style={thumbStyle} aria-label={item.fileName} onClick={onPreview}>{contents}</button>
+    ) : (
       <span className="thumb" style={thumbStyle}>{contents}</span>
     );
-  }
-  if (previewUrl && !previewFailed) {
+  } else if (previewUrl && !previewFailed) {
     const thumbStyle = { width: size, height: size };
     const image = <img src={previewUrl} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setPreviewFailed(true)} />;
-    if (onPreview) return <button type="button" className="thumb thumb--file thumb--button" style={thumbStyle} aria-label={item.fileName} onClick={onPreview}>{image}</button>;
-    return (
+    tile = onPreview ? (
+      <button type="button" className="thumb thumb--file thumb--button" style={thumbStyle} aria-label={item.fileName} onClick={onPreview}>{image}</button>
+    ) : (
       <span className="thumb thumb--file" style={thumbStyle}>{image}</span>
     );
+  } else {
+    const v = fileVisual(item);
+    tile = (
+      <span className="file-tile" style={{ ["--tint" as string]: `var(${v.tint})`, width: size, height: size, borderRadius: Math.round(size * 0.29) }}>
+        <Icon name={v.icon} size={Math.round(size * 0.58)} />
+      </span>
+    );
   }
-  const v = fileVisual(item);
+
   return (
-    <span className="file-tile" style={{ ["--tint" as string]: `var(${v.tint})`, width: size, height: size, borderRadius: Math.round(size * 0.29) }}>
-      <Icon name={v.icon} size={Math.round(size * 0.58)} />
+    <span className={`file-tile-wrap${missing ? " file-tile-wrap--missing" : ""}`}>
+      {tile}
+      {missing && <span className="file-tile__missing-dot" aria-hidden="true" />}
     </span>
   );
 });

@@ -9,6 +9,7 @@
 mod capture;
 mod grab;
 mod jobs;
+mod mcp;
 mod queues;
 
 pub use capture::{
@@ -317,7 +318,13 @@ impl Core {
         let c = core.clone();
         tokio::spawn(async move { c.sync_ffmpeg_path().await });
         let c = core.clone();
-        tokio::spawn(async move { c.remove_deleted_files().await });
+        tokio::spawn(async move {
+            if c.settings().general.remove_deleted_files {
+                c.remove_deleted_files().await;
+            } else {
+                c.refresh_missing_files().await;
+            }
+        });
         Ok(core)
     }
 
@@ -528,6 +535,11 @@ impl Core {
             let mut s = st.settings.clone();
             s.apply_patch(patch).context("invalid settings")?;
             s.video.concurrent_downloads = s.video.concurrent_downloads.clamp(1, 10);
+            s.appearance.zoom = if s.appearance.zoom.is_finite() {
+                s.appearance.zoom.clamp(0.8, 2.0)
+            } else {
+                1.0
+            };
             st.settings = s.clone();
             s
         };
@@ -662,9 +674,11 @@ impl Core {
             .with_item(id, |item| {
                 if let Some(v) = patch.file_name {
                     item.file_name = sanitize_name(&v);
+                    item.file_missing = false;
                 }
                 if let Some(v) = patch.save_dir {
                     item.save_dir = v;
+                    item.file_missing = false;
                 }
                 if let Some(v) = patch.description {
                     item.description = v;
@@ -864,6 +878,82 @@ impl Core {
         }
     }
 
+    /// Check finished downloads on disk and update their soft `file_missing` flag without
+    /// deleting entries from the list. Missing folders (unplugged drives) keep their prior flag.
+    pub async fn refresh_missing_files(&self) -> usize {
+        let snapshot: Vec<(String, PathBuf, PathBuf, bool)> = {
+            let st = self.0.state.lock();
+            st.items
+                .values()
+                .filter(|i| {
+                    i.status == Status::Completed
+                        && !i.trashed
+                        && i.kind != ItemKind::Torrent
+                        && !i.file_name.is_empty()
+                })
+                .map(|i| (i.id.clone(), i.save_dir.clone(), i.path(), i.file_missing))
+                .collect()
+        };
+        if snapshot.is_empty() {
+            return 0;
+        }
+        let (missing_count, updates) = tokio::task::spawn_blocking(move || {
+            let mut missing_count = 0usize;
+            let mut updates = Vec::new();
+            for (id, dir, path, prev_missing) in snapshot {
+                if !dir.is_dir() {
+                    if prev_missing {
+                        missing_count += 1;
+                    }
+                    continue;
+                }
+                let now_missing = !path.exists();
+                if now_missing {
+                    missing_count += 1;
+                }
+                if now_missing != prev_missing {
+                    updates.push((id, now_missing));
+                }
+            }
+            (missing_count, updates)
+        })
+        .await
+        .unwrap_or_default();
+        if !updates.is_empty() {
+            let mut updated_items = Vec::with_capacity(updates.len());
+            {
+                let mut st = self.0.state.lock();
+                for (id, missing) in updates {
+                    if let Some(item) = st.items.get_mut(&id)
+                        && item.status == Status::Completed
+                    {
+                        item.file_missing = missing;
+                        updated_items.push(item.clone());
+                    }
+                }
+            }
+            for item in updated_items {
+                self.emit(CoreEvent::ItemUpdated(item));
+            }
+        }
+        missing_count
+    }
+
+    pub fn set_file_missing(&self, id: &str, missing: bool) {
+        let updated = {
+            let mut st = self.0.state.lock();
+            let Some(item) = st.items.get_mut(id) else {
+                return;
+            };
+            if item.status != Status::Completed || item.file_missing == missing {
+                return;
+            }
+            item.file_missing = missing;
+            item.clone()
+        };
+        self.emit(CoreEvent::ItemUpdated(updated));
+    }
+
     /// Delete items. With `use_trash` (and not `permanent`) they move to Trash and can be
     /// restored; otherwise they are forgotten. `delete_files` also removes data on disk.
     pub async fn delete_items(
@@ -946,6 +1036,16 @@ impl Core {
         self.delete_items(&ids, false, true).await
     }
 
+    pub fn statistics(&self) -> Result<crate::statistics::Statistics> {
+        let rows = self.0.db.stat_rows()?;
+        Ok(crate::statistics::aggregate(&rows))
+    }
+
+    pub fn clear_statistics(&self) -> Result<()> {
+        self.0.db.clear_statistics()?;
+        Ok(())
+    }
+
     /// Remove finished items from the list (files stay on disk).
     pub async fn remove_completed(&self) -> Result<()> {
         let ids: Vec<String> = self
@@ -975,6 +1075,7 @@ impl Core {
             i.error = None;
             i.finished_at = None;
             i.trashed = false;
+            i.file_missing = false;
         });
         self.start_item(id)
     }
@@ -1238,6 +1339,7 @@ impl Core {
                     } else {
                         i.status = Status::Completed;
                         i.error = None;
+                        i.file_missing = false;
                         #[cfg(unix)]
                         if i.kind == ItemKind::Video {
                             // Tools can leave the output executable; a video never should be.
@@ -1254,6 +1356,24 @@ impl Core {
                 if let Some(item) = item {
                     let s = self.settings();
                     if item.status == Status::Completed {
+                        if item
+                            .media
+                            .as_ref()
+                            .is_none_or(|media| media.duplicate_of.is_none())
+                        {
+                            let host = crate::statistics::extract_host(&item);
+                            let bytes = crate::statistics::completed_bytes(&item);
+                            let finished_at = item.finished_at.unwrap_or_else(now_ms);
+                            if let Err(e) = self.0.db.record_stat(
+                                &item.id,
+                                finished_at,
+                                bytes,
+                                &host,
+                                &item.category,
+                            ) {
+                                tracing::warn!("could not record download statistics: {e}");
+                            }
+                        }
                         let group = item.media.as_ref().and_then(|m| m.download_group.as_ref());
                         let ready = group.is_none_or(|group| {
                             self.0

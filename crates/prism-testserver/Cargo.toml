@@ -26,6 +26,7 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 http-body-util = "0.1.5"
 http-body = "1"
 base64 = "0.22"
+flate2 = "1.1"
 fastrand = "2.5"
 aes = "0.8"
 cbc = { version = "0.1", features = ["std"] }

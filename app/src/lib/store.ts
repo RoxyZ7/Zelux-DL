@@ -20,6 +20,7 @@ import type {
 export type View =
   | { kind: "all" }
   | { kind: "duplicates" }
+  | { kind: "statistics" }
   | { kind: "category"; id: string }
   | { kind: "status"; id: "unfinished" | "finished" | "active" | "failed" }
   | { kind: "queue"; id: string }

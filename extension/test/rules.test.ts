@@ -6,6 +6,7 @@ import {
   filenameFromUrl,
   isAttachment,
   isHandoffUrl,
+  isSplitArchivePart,
   matchesExtension,
   matchesMime,
   siteMatches,
@@ -33,10 +34,17 @@ describe('file names and extensions', () => {
   it('matches extension wildcards', () => {
     expect(matchesExtension('R01', S.extensions)).toBe(true);
     expect(matchesExtension('R15', S.extensions)).toBe(true);
+    expect(matchesExtension('001', S.extensions)).toBe(true);
+    expect(matchesExtension('002', S.extensions)).toBe(true);
+    expect(matchesExtension('099', S.extensions)).toBe(true);
     expect(matchesExtension('R2', S.extensions)).toBe(false);
     expect(matchesExtension('APPIMAGE', S.extensions)).toBe(true);
     expect(matchesExtension('HTML', S.extensions)).toBe(false);
     expect(matchesExtension('', S.extensions)).toBe(false);
+    expect(isSplitArchivePart('Release_Archive.zip.001')).toBe(true);
+    expect(isSplitArchivePart('https://dl.example.com/pkg.7z.002')).toBe(true);
+    expect(isSplitArchivePart('https://dl.example.com/archive.r01')).toBe(true);
+    expect(isSplitArchivePart('setup.exe')).toBe(false);
   });
   it('parses Content-Disposition', () => {
     expect(filenameFromContentDisposition('attachment; filename="a b.zip"')).toBe('a b.zip');
@@ -81,6 +89,8 @@ describe('decideCapture', () => {
     expect(decideCapture(base, S, ctx).capture).toBe(true);
     expect(decideCapture({ url: 'https://x.com/get?id=1', mime: 'video/mp4' }, S, ctx).capture).toBe(true);
     expect(decideCapture({ url: 'https://x.com/get?id=1', filename: 'a.r01' }, S, ctx).capture).toBe(true);
+    expect(decideCapture({ url: 'https://x.com/dl/Release_Archive.zip.001', filename: 'Release_Archive.zip.001' }, S, ctx).capture).toBe(true);
+    expect(decideCapture({ url: 'https://x.com/dl/Release_Archive.zip.002' }, S, ctx).capture).toBe(true);
   });
   it('leaves other types, blob/data URLs and POSTs to the browser', () => {
     expect(decideCapture({ url: 'https://x.com/a.html', mime: 'text/html' }, S, ctx).capture).toBe(false);

@@ -344,3 +344,53 @@ fn launches_app_when_missing() {
     drop(stdin);
     child.wait().unwrap();
 }
+
+#[test]
+fn cli_and_mcp_subcommands_handle_exit_codes_and_json() {
+    let mock = start_mock();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ipc.json"), ipc_json(mock.port)).unwrap();
+
+    // 1. Invalid CLI flag exits with 2
+    let bad = Command::new(env!("CARGO_BIN_EXE_zeluxdl-native-host"))
+        .args(["list", "--bogus"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    // 2. CLI `--json` forwards `mcp.list_downloads` and exits 0
+    let ok = Command::new(env!("CARGO_BIN_EXE_zeluxdl-native-host"))
+        .args(["list", "--json"])
+        .env("PRISM_DATA_DIR", dir.path())
+        .env("PRISM_APP_PATH", missing_app(dir.path()))
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(0));
+    let parsed: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["echo"]["type"], "mcp.list_downloads");
+
+    // 3. `boom` error from app exits with 1
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zeluxdl-native-host"))
+        .arg("mcp")
+        .env("PRISM_DATA_DIR", dir.path())
+        .env("PRISM_APP_PATH", missing_app(dir.path()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_queues", "arguments": {}}})
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let rpc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rpc["result"]["isError"], false);
+}

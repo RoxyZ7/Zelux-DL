@@ -336,7 +336,8 @@ impl VideoService {
                 probe::probe_args(&target, ctx),
                 opts,
             );
-            let json = probe::run_probe_json(&ytdlp, args).await?;
+            let no_proxy = probe::no_proxy_env(&opts.proxy_bypass);
+            let json = probe::run_probe_json(&ytdlp, args, no_proxy.as_deref()).await?;
             match probe::redirect_url(&json) {
                 Some(next) if next != target => target = next,
                 _ => return model::parse_probe_json(&json),
@@ -355,7 +356,7 @@ impl VideoService {
         tail: Vec<String>,
         o: &VideoOptions,
     ) -> Vec<String> {
-        let mut a = probe::global_args(&self.tool_paths(), o);
+        let mut a = probe::global_args_for(&self.tool_paths(), o, url);
         a.extend(probe::context_args(url, ctx, o, cookie_file));
         a.extend(tail);
         a
@@ -417,7 +418,7 @@ impl VideoService {
         cookie_file: Option<&Path>,
         o: &VideoOptions,
     ) -> Vec<String> {
-        let mut a = probe::global_args(&self.tool_paths(), o);
+        let mut a = probe::global_args_for(&self.tool_paths(), o, &job.url);
         a.extend(probe::context_args(&job.url, &job.context, o, cookie_file));
         a.extend(job.args.iter().cloned());
         a.extend(o.extra_ytdlp_args.iter().cloned());
@@ -486,7 +487,8 @@ impl VideoService {
         }
         let cookie_file = probe::write_cookie_file(&job.url, &job.context)?;
         let args = self.command_line_with(job, cookie_file.as_ref().map(|f| f.0.as_path()), opts);
-        let res = probe::run_job(&ytdlp, args, progress, cancel).await;
+        let no_proxy = probe::no_proxy_env(&opts.proxy_bypass);
+        let res = probe::run_job(&ytdlp, args, no_proxy.as_deref(), progress, cancel).await;
         drop(cookie_file);
         res
     }

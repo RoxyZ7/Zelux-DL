@@ -301,8 +301,39 @@ pub(crate) fn proxy_config(s: &Settings) -> ProxyConfig {
 }
 
 fn proxy_url(s: &Settings) -> Option<String> {
+    let format_url =
+        |raw: &str, username: &Option<String>, password: &Option<String>, socks: bool| {
+            let with_scheme = if raw.contains("://") {
+                raw.to_string()
+            } else if socks {
+                format!("socks5h://{raw}")
+            } else {
+                format!("http://{raw}")
+            };
+            let mut u = url::Url::parse(&with_scheme).ok()?;
+            if socks && u.scheme() == "socks5" {
+                u = url::Url::parse(&with_scheme.replacen("socks5://", "socks5h://", 1)).ok()?;
+            }
+            if let Some(user) = username {
+                u.set_username(user).ok()?;
+                u.set_password(password.as_deref()).ok()?;
+            } else if let Some(pass) = password {
+                u.set_username("").ok()?;
+                u.set_password(Some(pass)).ok()?;
+            }
+            Some(u.to_string())
+        };
     match proxy_config(s) {
-        ProxyConfig::Http { url, .. } | ProxyConfig::Socks5 { url, .. } => Some(url),
+        ProxyConfig::Http {
+            url,
+            username,
+            password,
+        } => format_url(&url, &username, &password, false),
+        ProxyConfig::Socks5 {
+            url,
+            username,
+            password,
+        } => format_url(&url, &username, &password, true),
         _ => None,
     }
 }
@@ -338,6 +369,7 @@ pub(crate) fn video_options(s: &Settings) -> VideoOptions {
         cookies_from_browser: (!s.video.cookies_from_browser.is_empty())
             .then(|| s.video.cookies_from_browser.clone()),
         proxy: proxy_url(s),
+        proxy_bypass: s.proxy.bypass.clone(),
         ..VideoOptions::default()
     }
 }
@@ -1198,6 +1230,7 @@ fn output_options(
             _ => AudioFormat::M4a,
         },
         embed_subtitles: v.embed_subtitles,
+        auto_subtitles: v.auto_subtitles,
         sub_langs: v
             .subtitle_langs
             .split(',')
@@ -1765,10 +1798,32 @@ mod tests {
         let mut s = Settings::default();
         s.proxy.mode = ProxyMode::Socks5;
         s.proxy.address = "127.0.0.1:1080".into();
+        s.proxy.username = "alice".into();
+        s.proxy.password = "p@ss word:1".into();
+        s.proxy.bypass = vec!["*.local".into(), "localhost".into()];
         assert!(
             matches!(proxy_config(&s), ProxyConfig::Socks5 { url, .. } if url == "socks5h://127.0.0.1:1080")
         );
+        assert_eq!(
+            proxy_url(&s).as_deref(),
+            Some("socks5h://alice:p%40ss%20word%3A1@127.0.0.1:1080")
+        );
+        let vo = video_options(&s);
+        assert_eq!(
+            vo.proxy.as_deref(),
+            Some("socks5h://alice:p%40ss%20word%3A1@127.0.0.1:1080")
+        );
+        assert_eq!(vo.proxy_bypass, vec!["*.local", "localhost"]);
+
+        s.proxy.mode = ProxyMode::Http;
+        s.proxy.address = "proxy.corp:8080".into();
+        assert_eq!(
+            proxy_url(&s).as_deref(),
+            Some("http://alice:p%40ss%20word%3A1@proxy.corp:8080/")
+        );
+
         s.proxy.mode = ProxyMode::None;
         assert_eq!(proxy_config(&s), ProxyConfig::None);
+        assert_eq!(proxy_url(&s), None);
     }
 }

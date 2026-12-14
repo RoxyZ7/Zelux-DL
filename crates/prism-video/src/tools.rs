@@ -504,6 +504,18 @@ pub fn tag_from_location(location: &str) -> Option<String> {
 // HTTP
 // ---------------------------------------------------------------------------
 
+pub(crate) fn reqwest_proxy(opts: &VideoOptions) -> Result<Option<reqwest::Proxy>> {
+    let Some(p) = &opts.proxy else {
+        return Ok(None);
+    };
+    let mut proxy = reqwest::Proxy::all(p.as_str())
+        .map_err(|e| VideoError::Other(crate::error::redact_proxy_credentials(&e.to_string())))?;
+    if let Some(np) = crate::probe::no_proxy_env(&opts.proxy_bypass) {
+        proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&np));
+    }
+    Ok(Some(proxy))
+}
+
 pub(crate) fn http_client(opts: &VideoOptions, follow_redirects: bool) -> Result<reqwest::Client> {
     let mut b = reqwest::Client::builder()
         .user_agent(concat!(
@@ -516,8 +528,8 @@ pub(crate) fn http_client(opts: &VideoOptions, follow_redirects: bool) -> Result
     if !follow_redirects {
         b = b.redirect(reqwest::redirect::Policy::none());
     }
-    if let Some(p) = &opts.proxy {
-        b = b.proxy(reqwest::Proxy::all(p.as_str())?);
+    if let Some(proxy) = reqwest_proxy(opts)? {
+        b = b.proxy(proxy);
     }
     Ok(b.build()?)
 }

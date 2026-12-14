@@ -103,9 +103,11 @@
   --radius-menu-item: 6px;
 
   /* ---- Layout metrics --------------------------------------------------- */
+  --ui-zoom: 1;
   --titlebar-h: 40px;
   --toolbar-h: 52px;
   --sidebar-w: 236px;
+  --sidebar-w-expanded: 228px;
   --sidebar-w-collapsed: 60px;
   --statusbar-h: 30px;
   --window-gutter: 8px;     /* gap between glass sidebar and content sheet */
@@ -267,6 +269,24 @@
   --status-error: var(--danger);
   --status-queued: var(--neutral);
   --status-scheduled: var(--info);
+  --status-missing-text: #9fa4b6;
+  --status-missing-bg: rgb(138 143 160 / 0.12);
+  --status-missing-border: rgb(138 143 160 / 0.24);
+  --status-missing-dot: #f5b544;
+
+  /* Marquee drag-select & Column reorder */
+  --marquee-bg: rgb(var(--accent-rgb) / 0.14);
+  --marquee-border: rgb(var(--accent-rgb) / 0.65);
+  --col-drop-indicator: var(--accent);
+  --dragout-ring: rgb(var(--accent-rgb) / 0.55);
+
+  /* Data Visualization for Statistics (Phase 3.1 - Colorblind-safe) */
+  --viz-gridline: rgb(255 255 255 / 0.06);
+  --viz-axis-text: #888da1;
+  --viz-bar-fill: rgb(var(--accent-rgb) / 0.78);
+  --viz-bar-hover: var(--accent-solid);
+  --viz-bar-empty: rgb(255 255 255 / 0.05);
+  --viz-tooltip-bg: #1a1b23;
 
   /* File-type tints (icon tiles in the table) */
   --type-video: #8b7bff;
@@ -368,6 +388,24 @@
   --danger: #c42f35;   --danger-rgb: 196 47 53;
   --info: #0a70a0;     --info-rgb: 10 112 160;
   --neutral: #646979;  --neutral-rgb: 100 105 121;
+
+  --status-missing-text: #5e6373;
+  --status-missing-bg: rgb(100 105 121 / 0.10);
+  --status-missing-border: rgb(100 105 121 / 0.22);
+  --status-missing-dot: #9a5800;
+
+  --marquee-bg: rgb(var(--accent-rgb) / 0.10);
+  --marquee-border: rgb(var(--accent-rgb) / 0.60);
+  --col-drop-indicator: var(--accent-solid);
+  --dragout-ring: rgb(var(--accent-rgb) / 0.50);
+
+  /* Data Visualization for Statistics (Phase 3.1 - Colorblind-safe) */
+  --viz-gridline: rgb(16 20 40 / 0.07);
+  --viz-axis-text: #5e6373;
+  --viz-bar-fill: rgb(var(--accent-rgb) / 0.80);
+  --viz-bar-hover: var(--accent-solid);
+  --viz-bar-empty: rgb(16 20 40 / 0.05);
+  --viz-tooltip-bg: #ffffff;
 
   --type-video: #6b5bf0;
   --type-audio: #e04866;

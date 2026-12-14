@@ -1121,3 +1121,73 @@ async fn web_page_instead_of_the_file_is_an_error() {
     let done = wait(&engine().start(req, None, vec![]), 60).await.unwrap();
     assert_eq!(sha256_file(&done.path), expected_sha256(4, size));
 }
+
+/// Servers that ignore `Accept-Encoding: identity` and send `Content-Encoding: gzip` / `deflate`
+/// for executables or binaries get transparent decompression; `.gz`/`.tgz` archives keep their
+/// compressed bytes, and truncated/corrupt compressed payloads fail cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unrequested_gzip_and_deflate_are_decoded_except_gz_archives() {
+    init_tracing();
+    let srv = default_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let size = 128 * 1024;
+
+    // 1. Misconfigured gzip on setup.exe -> decompressed to exact original bytes + checksum passes.
+    let mut exe_req = request(
+        &srv.url(&format!("/file/setup.exe?size={size}&seed=21&ce=gzip")),
+        dir.path(),
+        4,
+    );
+    exe_req.checksum = Some(ExpectedChecksum {
+        algo: ChecksumAlgo::Sha256,
+        hex: expected_sha256(21, size),
+    });
+    let done = wait(&engine().start(exe_req, None, vec![]), 30)
+        .await
+        .unwrap();
+    assert_eq!(done.size, size);
+    assert_eq!(done.checksum_ok, Some(true));
+    assert_eq!(sha256_file(&done.path), expected_sha256(21, size));
+
+    // 2. Deflate on payload.bin -> decompressed to exact original bytes.
+    let bin_req = request(
+        &srv.url(&format!("/file/payload.bin?size={size}&seed=22&ce=deflate")),
+        dir.path(),
+        4,
+    );
+    let done = wait(&engine().start(bin_req, None, vec![]), 30)
+        .await
+        .unwrap();
+    assert_eq!(done.size, size);
+    assert_eq!(sha256_file(&done.path), expected_sha256(22, size));
+
+    // 3. `.tar.gz` with Content-Encoding: gzip stays compressed (not double-decompressed).
+    let gz_req = request(
+        &srv.url(&format!("/file/archive.tar.gz?size={size}&seed=23&ce=gzip")),
+        dir.path(),
+        4,
+    );
+    let done = wait(&engine().start(gz_req, None, vec![]), 30)
+        .await
+        .unwrap();
+    assert_ne!(done.size, size);
+    assert!(
+        std::fs::read(&done.path)
+            .unwrap()
+            .starts_with(&[0x1f, 0x8b])
+    );
+
+    // 4. Truncated gzip stream fails instead of leaving a broken executable behind.
+    let bad_req = request(
+        &srv.url(&format!(
+            "/file/broken.exe?size={size}&seed=24&ce=corrupt_gzip"
+        )),
+        dir.path(),
+        4,
+    );
+    let err = wait(&engine().start(bad_req, None, vec![]), 30)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Io { .. }), "{err:?}");
+    assert!(!dir.path().join("broken.exe").exists());
+}

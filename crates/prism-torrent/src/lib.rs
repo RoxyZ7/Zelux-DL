@@ -127,6 +127,15 @@ impl TorrentEngine {
         let session = Session::new_with_opts(default_output, opts)
             .await
             .context("start torrent session")?;
+        // After an ungraceful exit, librqbit persistence can restore torrents in Live state;
+        // pause them until Core explicitly starts/resumes the active download items.
+        let restored: Vec<ManagedTorrentHandle> =
+            session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+        for handle in restored {
+            if matches!(handle.stats().state, TorrentStatsState::Live) {
+                let _ = session.pause(&handle).await;
+            }
+        }
         Ok(Self {
             session,
             inspected: Mutex::new(HashMap::new()),
@@ -249,12 +258,29 @@ impl TorrentEngine {
 
     pub async fn pause(&self, info_hash: &str) -> Result<()> {
         let handle = self.handle(info_hash).context("unknown torrent")?;
-        self.session.pause(&handle).await
+        if matches!(handle.stats().state, TorrentStatsState::Paused) {
+            return Ok(());
+        }
+        match self.session.pause(&handle).await {
+            Ok(()) => Ok(()),
+            Err(e) if matches!(handle.stats().state, TorrentStatsState::Paused) => {
+                tracing::debug!("torrent already paused: {e}");
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn resume(&self, info_hash: &str) -> Result<()> {
         let handle = self.handle(info_hash).context("unknown torrent")?;
-        self.session.unpause(&handle).await
+        if matches!(handle.stats().state, TorrentStatsState::Live) {
+            return Ok(());
+        }
+        match self.session.unpause(&handle).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.to_string().contains("already live") => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Stop managing a torrent, optionally deleting its files.

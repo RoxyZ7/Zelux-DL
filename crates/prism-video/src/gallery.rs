@@ -130,7 +130,7 @@ pub(crate) async fn extract_with_binary(
     options: &VideoOptions,
 ) -> Result<PlaylistInfo> {
     let cookie_file = probe::write_cookie_file(url, ctx)?;
-    let target = resolve_facebook_share(url, ctx, options.proxy.as_deref()).await?;
+    let target = resolve_facebook_share(url, ctx, options).await?;
     let mut args = vec![
         "--config-ignore".to_owned(),
         "--no-input".to_owned(),
@@ -157,11 +157,17 @@ pub(crate) async fn extract_with_binary(
     if let Some(ua) = ctx.user_agent.as_ref().or(options.user_agent.as_ref()) {
         args.extend(["--user-agent".into(), ua.clone()]);
     }
-    if let Some(proxy) = &options.proxy {
-        args.extend(["--proxy".into(), proxy.clone()]);
+    if let Some(proxy) = probe::proxy_for_url(options, &target) {
+        args.extend(["--proxy".into(), proxy.to_owned()]);
     }
     args.extend(["--".into(), target.clone()]);
-    let output = process::run_capture(Tool::YtDlp, exe, args, Duration::from_secs(90)).await?;
+    let no_proxy = probe::no_proxy_env(&options.proxy_bypass);
+    let envs: Vec<(&str, &str)> = no_proxy
+        .as_deref()
+        .map(|v| vec![("NO_PROXY", v), ("no_proxy", v)])
+        .unwrap_or_default();
+    let output =
+        process::run_capture_env(Tool::YtDlp, exe, args, envs, Duration::from_secs(90)).await?;
     drop(cookie_file);
     if !output.status.success() {
         // Do not surface command output: extractors can echo signed media URLs or account data.
@@ -203,7 +209,7 @@ pub(crate) async fn extract_with_binary(
 async fn resolve_facebook_share(
     url: &str,
     ctx: &RequestContext,
-    proxy: Option<&str>,
+    options: &VideoOptions,
 ) -> Result<String> {
     if !url::Url::parse(url).ok().is_some_and(|u| {
         u.host_str().is_some_and(is_facebook_host) && u.path().starts_with("/share/")
@@ -211,8 +217,8 @@ async fn resolve_facebook_share(
         return Ok(url.to_owned());
     }
     let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(20));
-    if let Some(proxy) = proxy {
-        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    if let Some(proxy) = tools::reqwest_proxy(options)? {
+        builder = builder.proxy(proxy);
     }
     if let Some(ua) = &ctx.user_agent {
         builder = builder.user_agent(ua);

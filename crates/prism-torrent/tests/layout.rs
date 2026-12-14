@@ -173,3 +173,35 @@ fn folder_names_are_safe_everywhere() {
         assert_eq!(content_path(out, &meta(name)), out.join(folder), "{name:?}");
     }
 }
+
+#[tokio::test]
+async fn resume_and_pause_are_idempotent_when_already_in_target_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("Downloads");
+    let data = contents(7, 2 * PIECE + 5);
+    let bytes = torrent("live.bin", &[(&["live.bin"], data.clone())]);
+    write(&out.join("live.bin"), &data);
+
+    let engine = TorrentEngine::start_offline(out.clone()).await.unwrap();
+    let source = TorrentSource::File(bytes);
+    let hash = engine.add(&source, &out, None, false).await.unwrap();
+
+    // Wait until the torrent moves past Initializing into Live.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(15) {
+        if let Some(p) = engine.progress(&hash)
+            && p.state != prism_torrent::TorrentState::Initializing
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Calling resume on an already-live torrent must succeed instead of failing with
+    // "torrent is already live".
+    engine.resume(&hash).await.unwrap();
+    engine.pause(&hash).await.unwrap();
+    engine.pause(&hash).await.unwrap();
+    engine.resume(&hash).await.unwrap();
+    engine.shutdown().await;
+}

@@ -21,6 +21,7 @@ pub mod resolver;
 mod rt;
 pub mod scheduler;
 pub mod settings;
+pub mod statistics;
 
 /// User agent used when neither the browser nor the user supplied one.
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";

@@ -15,13 +15,33 @@ import { attempt, useUi } from "../lib/ui";
 
 const same = (a: View, b: View) => a.kind === b.kind && ("id" in a ? a.id : "") === ("id" in b ? b.id : "");
 
-function NavItem({ view, icon, label, extra, onClick, onContext }: { view: View; icon: IconName; label: string; extra?: ReactNode; onClick?: () => void; onContext?: (e: React.MouseEvent) => void }) {
+function NavItem({
+  view,
+  icon,
+  label,
+  collapsed,
+  tip,
+  extra,
+  onClick,
+  onContext,
+}: {
+  view: View;
+  icon: IconName;
+  label: string;
+  collapsed?: boolean;
+  tip?: string;
+  extra?: ReactNode;
+  onClick?: () => void;
+  onContext?: (e: React.MouseEvent) => void;
+}) {
   const current = useApp((s) => same(s.view, view));
   return (
     <button
       type="button"
       className="side-item"
+      aria-label={label}
       aria-current={current ? "true" : undefined}
+      data-tip={collapsed ? tip || label : undefined}
       onClick={() => (onClick ? onClick() : useApp.getState().setView(view))}
       onContextMenu={
         onContext &&
@@ -32,8 +52,8 @@ function NavItem({ view, icon, label, extra, onClick, onContext }: { view: View;
       }
     >
       <Icon name={icon} size={16} />
-      <span className="side-item__label">{label}</span>
-      {extra}
+      {!collapsed && <span className="side-item__label">{label}</span>}
+      {!collapsed && extra}
     </button>
   );
 }
@@ -55,6 +75,7 @@ export function Sidebar() {
   const duplicateIds = useApp((s) => s.duplicateIds);
   const duplicateScanStatus = useApp((s) => s.duplicateScanStatus);
   const scanDuplicates = useApp((s) => s.scanDuplicates);
+  const collapsed = useUi((s) => s.sidebarCollapsed);
   const ui = useUi.getState;
 
   const categoryMenu = (id: string) => (e: React.MouseEvent) => {
@@ -84,73 +105,104 @@ export function Sidebar() {
     <aside className="sidebar glass" aria-label={t("Library")}>
       <div className="brand" data-tauri-drag-region>
         <BrandTile size={28} />
-        <span className="brand__name" data-tauri-drag-region>
-          ZeluxDL
-        </span>
+        {!collapsed && (
+          <span className="brand__name" data-tauri-drag-region>
+            ZeluxDL
+          </span>
+        )}
+        <button
+          type="button"
+          className="tb-btn sidebar__toggle"
+          aria-label={collapsed ? t("Expand sidebar") : t("Collapse sidebar")}
+          aria-expanded={!collapsed}
+          data-tip={collapsed ? t("Expand sidebar") : t("Collapse sidebar")}
+          onClick={() => ui().toggleSidebar()}
+        >
+          <Icon name={collapsed ? "chevron-right" : "sidebar"} size={15} />
+        </button>
       </div>
       <nav className="nav">
-        <NavItem view={{ kind: "all" }} icon="all" label={t("All downloads")} extra={<Count n={c.all} />} />
-        <NavItem view={{ kind: "status", id: "unfinished" }} icon="unfinished" label={t("Unfinished")} extra={<Count n={c.unfinished} />} />
-        <NavItem view={{ kind: "status", id: "finished" }} icon="finished" label={t("Finished")} extra={<Count n={c.finished} />} />
+        <NavItem view={{ kind: "all" }} icon="all" label={t("All downloads")} collapsed={collapsed} tip={`${t("All downloads")} (${c.all})`} extra={<Count n={c.all} />} />
+        <NavItem view={{ kind: "status", id: "unfinished" }} icon="unfinished" label={t("Unfinished")} collapsed={collapsed} tip={`${t("Unfinished")} (${c.unfinished})`} extra={<Count n={c.unfinished} />} />
+        <NavItem view={{ kind: "status", id: "finished" }} icon="finished" label={t("Finished")} collapsed={collapsed} tip={`${t("Finished")} (${c.finished})`} extra={<Count n={c.finished} />} />
 
-        <Section title={t("Categories")} onAdd={() => ui().openDialog({ kind: "category" })} addLabel={t("New category")} />
-        {categories.map((cat) => (
-          <NavItem
-            key={cat.id}
-            view={{ kind: "category", id: cat.id }}
-            icon={categoryIcon(cat)}
-            label={displayName(cat.name)}
-            extra={<Count n={c.byCategory[cat.id] ?? 0} />}
-            onContext={categoryMenu(cat.id)}
-          />
-        ))}
+        <Section title={t("Categories")} collapsed={collapsed} onAdd={() => ui().openDialog({ kind: "category" })} addLabel={t("New category")} />
+        {categories.map((cat) => {
+          const n = c.byCategory[cat.id] ?? 0;
+          const label = displayName(cat.name);
+          return (
+            <NavItem
+              key={cat.id}
+              view={{ kind: "category", id: cat.id }}
+              icon={categoryIcon(cat)}
+              label={label}
+              collapsed={collapsed}
+              tip={n ? `${label} (${n})` : label}
+              extra={<Count n={n} />}
+              onContext={categoryMenu(cat.id)}
+            />
+          );
+        })}
 
-        <Section title={t("Queues")} onAdd={() => ui().openSheet({ kind: "scheduler", queueId: "new" })} addLabel={t("New queue")} />
-        {queues.map((q) => (
-          <NavItem
-            key={q.id}
-            view={{ kind: "queue", id: q.id }}
-            icon={q.schedule.enabled && !q.running ? "status-scheduled" : "queue"}
-            label={displayName(q.name)}
-            onContext={queueMenu(q.id)}
-            extra={
-              q.running ? (
-                <span className="q-live" data-tip={t("Running")}>
-                  <span className="status-dot status-dot--live" />
-                  {c.byQueue[q.id] ?? 0}
-                </span>
-              ) : q.schedule.enabled && q.schedule.startTime ? (
-                <span className="q-time" data-tip={t("Next scheduled start")}>
-                  {q.schedule.startTime}
-                </span>
-              ) : (
-                <Count n={c.byQueue[q.id] ?? 0} />
-              )
-            }
-          />
-        ))}
+        <Section title={t("Queues")} collapsed={collapsed} onAdd={() => ui().openSheet({ kind: "scheduler", queueId: "new" })} addLabel={t("New queue")} />
+        {queues.map((q) => {
+          const n = c.byQueue[q.id] ?? 0;
+          const label = displayName(q.name);
+          return (
+            <NavItem
+              key={q.id}
+              view={{ kind: "queue", id: q.id }}
+              icon={q.schedule.enabled && !q.running ? "status-scheduled" : "queue"}
+              label={label}
+              collapsed={collapsed}
+              tip={q.running ? `${label} · ${t("Running")} (${n})` : n ? `${label} (${n})` : label}
+              onContext={queueMenu(q.id)}
+              extra={
+                q.running ? (
+                  <span className="q-live" data-tip={t("Running")}>
+                    <span className="status-dot status-dot--live" />
+                    {n}
+                  </span>
+                ) : q.schedule.enabled && q.schedule.startTime ? (
+                  <span className="q-time" data-tip={t("Next scheduled start")}>
+                    {q.schedule.startTime}
+                  </span>
+                ) : (
+                  <Count n={n} />
+                )
+              }
+            />
+          );
+        })}
 
-        <Section title={t("Grabber")} onAdd={() => ui().openSheet({ kind: "grabber", projectId: null })} addLabel={t("New grabber project")} />
-        {projects.map((p) => (
-          <NavItem
-            key={p.id}
-            view={{ kind: "grabber", id: p.id }}
-            icon="grabber-project"
-            label={p.name}
-            extra={<Count n={p.results.files?.length ?? 0} />}
-            onContext={(e) =>
-              openMenuAt({ x: e.clientX, y: e.clientY }, [
-                { label: t("Open project…"), icon: "grabber", onSelect: () => ui().openSheet({ kind: "grabber", projectId: p.id }) },
-                { separator: true },
-                { label: t("Delete project"), icon: "delete", danger: true, onSelect: () => void attempt(api.deleteGrabberProject(p.id).then(() => api.grabberProjects()).then((g) => useApp.setState({ grabberProjects: g }))) },
-              ])
-            }
-          />
-        ))}
+        <Section title={t("Grabber")} collapsed={collapsed} onAdd={() => ui().openSheet({ kind: "grabber", projectId: null })} addLabel={t("New grabber project")} />
+        {projects.map((p) => {
+          const n = p.results.files?.length ?? 0;
+          return (
+            <NavItem
+              key={p.id}
+              view={{ kind: "grabber", id: p.id }}
+              icon="grabber-project"
+              label={p.name}
+              collapsed={collapsed}
+              tip={n ? `${p.name} (${n})` : p.name}
+              extra={<Count n={n} />}
+              onContext={(e) =>
+                openMenuAt({ x: e.clientX, y: e.clientY }, [
+                  { label: t("Open project…"), icon: "grabber", onSelect: () => ui().openSheet({ kind: "grabber", projectId: p.id }) },
+                  { separator: true },
+                  { label: t("Delete project"), icon: "delete", danger: true, onSelect: () => void attempt(api.deleteGrabberProject(p.id).then(() => api.grabberProjects()).then((g) => useApp.setState({ grabberProjects: g }))) },
+                ])
+              }
+            />
+          );
+        })}
         <NavItem
           view={{ kind: "duplicates" }}
           icon="copy"
           label={t("Duplicates")}
+          collapsed={collapsed}
+          tip={duplicateScanStatus === "done" ? `${t("Duplicates")} (${duplicateIds.length})` : t("Duplicates")}
           extra={duplicateScanStatus === "done" ? <Count n={duplicateIds.length} /> : undefined}
           onClick={() => {
             useApp.getState().setView({ kind: "duplicates" });
@@ -159,20 +211,30 @@ export function Sidebar() {
           }}
         />
         <NavItem
+          view={{ kind: "statistics" }}
+          icon="activity"
+          label={t("Statistics")}
+          collapsed={collapsed}
+          tip={t("Statistics")}
+        />
+        <NavItem
           view={{ kind: "trash" }}
           icon="trash"
           label={t("Trash")}
+          collapsed={collapsed}
+          tip={`${t("Trash")} (${c.trash})`}
           extra={<Count n={c.trash} />}
           onContext={(e) => openMenuAt({ x: e.clientX, y: e.clientY }, [{ label: t("Empty trash"), icon: "delete", danger: true, disabled: !c.trash, onSelect: () => void attempt(api.emptyTrash(), t("Could not empty the trash")) }])}
         />
       </nav>
-      <SpeedCard />
-      <SideFooter />
+      <SpeedCard collapsed={collapsed} />
+      <SideFooter collapsed={collapsed} />
     </aside>
   );
 }
 
-function Section({ title, onAdd, addLabel }: { title: string; onAdd: () => void; addLabel: string }) {
+function Section({ title, collapsed, onAdd, addLabel }: { title: string; collapsed?: boolean; onAdd: () => void; addLabel: string }) {
+  if (collapsed) return <div className="side-divider" role="separator" />;
   return (
     <div className="side-section">
       <span className="t-overline">{title}</span>
@@ -184,7 +246,7 @@ function Section({ title, onAdd, addLabel }: { title: string; onAdd: () => void;
 }
 
 /** Total speed with a 60-sample sparkline (1 sample/s, component-level ring buffer). */
-function SpeedCard() {
+function SpeedCard({ collapsed }: { collapsed?: boolean }) {
   const ring = useRef(new Ring(60));
   const [samples, setSamples] = useState<number[]>([]);
   const limiter = useApp((s) => s.settings?.downloads.speedLimiterEnabled ?? false);
@@ -212,6 +274,24 @@ function SpeedCard() {
     return [s.slice(0, i), s.slice(i + 1)];
   }, [now]);
 
+  if (collapsed) {
+    const tip = `${formatSpeed(now)} · ${t("Toggle speed limiter")}`;
+    return (
+      <button
+        type="button"
+        className="speedcard speedcard--compact"
+        aria-label={t("Total speed")}
+        aria-pressed={limiter}
+        data-tip={tip}
+        onClick={() => void actions.toggleLimiter()}
+      >
+        {active > 0 && <span className="status-dot status-dot--live" />}
+        <span className="speedcard__compact-val tnum">{num}</span>
+        <small className="speedcard__compact-unit">{unit}</small>
+      </button>
+    );
+  }
+
   return (
     <section className="speedcard" aria-label={t("Total speed")}>
       <div className="speedcard__top">
@@ -233,7 +313,7 @@ function SpeedCard() {
   );
 }
 
-function SideFooter() {
+function SideFooter({ collapsed }: { collapsed?: boolean }) {
   const [status, setStatus] = useState<IntegrationStatus | null>(null);
   const theme = useApp((s) => s.settings?.appearance.theme ?? "system");
   useEffect(() => {
@@ -244,18 +324,24 @@ function SideFooter() {
   }, []);
   const ok = !!status?.extensionConnected;
   const resolved = document.documentElement.dataset.theme;
+  const extTip = ok ? t("The browser extension is connected") : t("Set up browser integration");
   return (
     <div className="side-foot">
       <button
         type="button"
-        className="side-foot__status"
+        className={collapsed ? "tb-btn side-foot__status-icon" : "side-foot__status"}
+        aria-label={extTip}
         onClick={() => useUi.getState().openSheet({ kind: "settings", section: "browser" })}
-        data-tip={ok ? t("The browser extension is connected") : t("Set up browser integration")}
+        data-tip={extTip}
       >
         <Icon name="browser" size={15} />
-        <span className="ellipsis">
-          {tr("Browser {status}", { status: <span className={ok ? "text-success" : "text-warning"}>{status ? (ok ? t("connected") : t("not connected")) : "…"}</span> })}
-        </span>
+        {collapsed ? (
+          <span className={`side-foot__dot${ok ? " ok" : " warn"}`} aria-hidden="true" />
+        ) : (
+          <span className="ellipsis">
+            {tr("Browser {status}", { status: <span className={ok ? "text-success" : "text-warning"}>{status ? (ok ? t("connected") : t("not connected")) : "…"}</span> })}
+          </span>
+        )}
       </button>
       <button
         type="button"

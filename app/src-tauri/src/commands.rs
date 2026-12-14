@@ -155,6 +155,16 @@ pub async fn open_video_url(core: State<'_, Core>, url: String) -> CmdResult<Vid
     Ok(core.open_video(url, None, Vec::new(), None))
 }
 
+/// Open the video quality picker immediately for multiple pasted/dropped video URLs.
+#[tauri::command]
+pub async fn open_video_urls(
+    core: State<'_, Core>,
+    urls: Vec<String>,
+    duplicates_removed: Option<u32>,
+) -> CmdResult<VideoCapture> {
+    core.open_video_urls(urls, duplicates_removed).map_err(err)
+}
+
 #[tauri::command]
 pub async fn probe_video(
     core: State<'_, Core>,
@@ -416,8 +426,16 @@ pub async fn video_file_duration(core: State<'_, Core>, id: String) -> CmdResult
 #[tauri::command]
 pub async fn open_item(core: State<'_, Core>, app: AppHandle, id: String) -> CmdResult<()> {
     let item = core.item(&id).ok_or("unknown item")?;
+    let path = item.path();
+    if item.status == Status::Completed && !path.exists() {
+        core.set_file_missing(&id, true);
+        return Err("This file is no longer on disk".into());
+    }
+    if item.status == Status::Completed {
+        core.set_file_missing(&id, false);
+    }
     app.opener()
-        .open_path(item.path().to_string_lossy(), None::<&str>)
+        .open_path(path.to_string_lossy(), None::<&str>)
         .map_err(err)
 }
 
@@ -768,6 +786,92 @@ pub async fn remove_deleted_files(core: State<'_, Core>) -> CmdResult<usize> {
 }
 
 #[tauri::command]
+pub async fn refresh_missing_files(core: State<'_, Core>) -> CmdResult<usize> {
+    Ok(core.refresh_missing_files().await)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragStartResult {
+    pub started: bool,
+    pub missing_ids: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn start_drag(
+    core: State<'_, Core>,
+    window: tauri::WebviewWindow,
+    ids: Vec<String>,
+) -> CmdResult<DragStartResult> {
+    let mut paths = Vec::new();
+    let mut missing_ids = Vec::new();
+    for id in ids {
+        let Some(item) = core.item(&id) else {
+            continue;
+        };
+        if item.status != Status::Completed || item.trashed {
+            continue;
+        }
+        let path = item.path();
+        if path.exists() {
+            paths.push(path);
+        } else {
+            core.set_file_missing(&id, true);
+            missing_ids.push(id);
+        }
+    }
+    if paths.is_empty() {
+        return Ok(DragStartResult {
+            started: false,
+            missing_ids,
+        });
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let win_handle = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let icon = drag::Image::Raw(include_bytes!("../icons/32x32.png").to_vec());
+                if let Err(e) = drag::start_drag(
+                    &win_handle,
+                    drag::DragItem::Files(paths),
+                    icon,
+                    |_, _| {},
+                    drag::Options::default(),
+                ) {
+                    tracing::warn!("drag out failed: {e}");
+                }
+            })
+            .map_err(err)?;
+        Ok(DragStartResult {
+            started: true,
+            missing_ids,
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (window, paths);
+        Ok(DragStartResult {
+            started: false,
+            missing_ids,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn set_zoom(app: AppHandle, scale: f64) -> CmdResult<()> {
+    let zoom = if scale.is_finite() {
+        scale.clamp(0.8, 2.0)
+    } else {
+        1.0
+    };
+    for window in app.webview_windows().values() {
+        let _ = window.set_zoom(zoom);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn show_main(app: AppHandle) -> CmdResult<()> {
     windows::show_main(&app);
     Ok(())
@@ -777,8 +881,13 @@ pub async fn show_main(app: AppHandle) -> CmdResult<()> {
 pub async fn set_autostart(app: AppHandle, enabled: bool) -> CmdResult<bool> {
     use tauri_plugin_autostart::ManagerExt;
     let al = app.autolaunch();
-    if enabled { al.enable() } else { al.disable() }.map_err(err)?;
-    al.is_enabled().map_err(err)
+    if enabled {
+        crate::clear_windows_startup_disabled(&app);
+        al.enable().map_err(err)?;
+    } else {
+        al.disable().map_err(err)?;
+    }
+    Ok(crate::effective_autostart_enabled(&app))
 }
 
 #[tauri::command]
@@ -810,4 +919,16 @@ pub async fn clipboard_write(text: String) -> CmdResult<()> {
 #[tauri::command]
 pub async fn data_dir(app: AppHandle) -> CmdResult<PathBuf> {
     Ok(app.state::<Core>().data_dir().to_path_buf())
+}
+
+#[tauri::command]
+pub async fn get_statistics(
+    core: State<'_, Core>,
+) -> CmdResult<prism_core::statistics::Statistics> {
+    core.statistics().map_err(err)
+}
+
+#[tauri::command]
+pub async fn clear_statistics(core: State<'_, Core>) -> CmdResult<()> {
+    core.clear_statistics().map_err(err)
 }

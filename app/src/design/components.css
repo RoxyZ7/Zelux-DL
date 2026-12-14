@@ -121,7 +121,8 @@
   box-shadow: inset 0 0 0 1.5px var(--border-strong);
   color: var(--accent-contrast);
 }
-.checkbox[aria-checked="true"] { background: var(--accent-solid); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2); }
+.checkbox[aria-checked="true"],
+.checkbox[aria-checked="mixed"] { background: var(--accent-solid); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2); }
 .checkbox .icon { width: 12px; height: 12px; }
 
 /* ---- Switch -------------------------------------------------------------------- */
@@ -186,8 +187,14 @@
 .badge--warning { --_c: var(--warning-rgb); }
 .badge--danger { --_c: var(--danger-rgb); }
 .badge--info { --_c: var(--info-rgb); }
+.badge--missing {
+  color: var(--status-missing-text);
+  background: var(--status-missing-bg);
+  box-shadow: inset 0 0 0 1px var(--status-missing-border);
+}
 .badge--outline { background: transparent; box-shadow: inset 0 0 0 1px rgb(var(--_c) / 0.35); }
 [data-theme="light"] .badge { background: rgb(var(--_c) / 0.10); }
+[data-theme="light"] .badge--missing { background: var(--status-missing-bg); }
 
 .count {
   min-width: 20px; height: 18px; padding: 0 6px;
@@ -202,8 +209,23 @@
 
 .status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
 .status-dot--live { box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.18); animation: prism-pulse var(--dur-pulse) var(--ease-in-out) infinite; }
+.status-dot--missing { width: 7px; height: 7px; background: var(--status-missing-dot); }
 
 /* ---- File tiles & video thumbnails ------------------------------------------- */
+.file-tile-wrap { position: relative; display: inline-flex; flex: none; }
+.file-tile-wrap--missing .file-tile,
+.file-tile-wrap--missing .thumb { opacity: 0.62; }
+.file-tile__missing-dot {
+  position: absolute;
+  inset-inline-end: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-missing-dot);
+  box-shadow: 0 0 0 1.5px var(--surface-base);
+  pointer-events: none;
+}
 .file-tile {
   --tint: var(--type-other);
   display: inline-grid; place-items: center;

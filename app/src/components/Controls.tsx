@@ -318,10 +318,10 @@ export function Slider({ value, onChange, min = 0, max = 1, step = 0.01, label }
 }
 
 /** Label + hint + control in a settings-style row. */
-export function Row({ title, hint, children, align }: { title: ReactNode; hint?: ReactNode; children?: ReactNode; align?: "start" }) {
+export function Row({ title, hint, children, align, disabled }: { title: ReactNode; hint?: ReactNode; children?: ReactNode; align?: "start"; disabled?: boolean }) {
   const id = useId();
   return (
-    <div className={`srow${align ? " srow--start" : ""}`} aria-labelledby={id}>
+    <div className={`srow${align ? " srow--start" : ""}${disabled ? " srow--disabled" : ""}`} aria-labelledby={id}>
       <div className="srow__txt">
         <div className="srow__t1" id={id}>
           {title}

@@ -133,5 +133,30 @@
   "gallery-dl tool status": "gallery-dl tool status",
   "View gallery-dl below ffmpeg and adjust the YouTube Mix limit below Audio format in Video & streams settings.": "View gallery-dl below ffmpeg and adjust the YouTube Mix limit below Audio format in Video & streams settings.",
   "Simultaneous video and music downloads": "Simultaneous video and music downloads",
-  "Default 3, adjustable from 1 to 10. Lowering the limit lets active downloads finish before starting more.": "Default 3, adjustable from 1 to 10. Lowering the limit lets active downloads finish before starting more."
+  "Default 3, adjustable from 1 to 10. Lowering the limit lets active downloads finish before starting more.": "Default 3, adjustable from 1 to 10. Lowering the limit lets active downloads finish before starting more.",
+  "Include auto-generated subtitles": "Include auto-generated subtitles",
+  "Auto-generated subtitles": "Auto-generated subtitles",
+  "Turn on Embed subtitles first": "Turn on Embed subtitles first",
+  "Use web-generated captions when manual subtitles are unavailable": "Use web-generated captions when manual subtitles are unavailable",
+  "auto": "auto",
+  "{count} YouTube videos detected": {
+    "one": "{count} YouTube video detected",
+    "other": "{count} YouTube videos detected"
+  },
+  "{count} links detected — opens Batch download": {
+    "one": "{count} link detected — opens Batch download",
+    "other": "{count} links detected — opens Batch download"
+  },
+  "{count} duplicate removed": {
+    "one": "{count} duplicate removed",
+    "other": "{count} duplicates removed"
+  },
+  "{count} YouTube links will open in Video Downloader.": {
+    "one": "{count} YouTube link will open in Video Downloader.",
+    "other": "{count} YouTube links will open in Video Downloader."
+  },
+  "YouTube links ({count})": {
+    "one": "YouTube link ({count})",
+    "other": "YouTube links ({count})"
+  }
 }

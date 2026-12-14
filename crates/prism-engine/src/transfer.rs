@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::checksum;
+use crate::encoding::{self, Coding};
 use crate::error::EngineError;
 use crate::filename::{self, numbered_name, part_path_for};
 use crate::job::{JobShared, StopReason};
@@ -172,6 +173,7 @@ pub(crate) async fn finalize(
     part_path: &Path,
     final_path: &Path,
     expected_size: Option<u64>,
+    coding: Coding,
     conflict: ConflictPolicy,
     checksum: Option<&ExpectedChecksum>,
     transferred: u64,
@@ -179,6 +181,12 @@ pub(crate) async fn finalize(
 ) -> Result<Completed, EngineError> {
     job.set_state(DownloadState::Finalizing);
     writer.close().await?;
+    if coding != Coding::Identity && !encoding::keep_compressed(final_path) {
+        let p = part_path.to_path_buf();
+        tokio::task::spawn_blocking(move || encoding::decode_file(&p, coding))
+            .await
+            .map_err(EngineError::internal)??;
+    }
     let size = std::fs::metadata(part_path)
         .map_err(|e| EngineError::from_io(&e, 0))?
         .len();
@@ -242,7 +250,10 @@ pub(crate) async fn end_job(
     transferred: u64,
     run_started: Instant,
 ) -> (Result<Completed, EngineError>, Option<ResumeState>) {
-    let total = job.meta().total;
+    let (total, coding) = {
+        let m = job.meta();
+        (m.total, m.coding)
+    };
     match outcome {
         Ok(Outcome::Completed) => {
             let r = finalize(
@@ -251,6 +262,7 @@ pub(crate) async fn end_job(
                 &paths.part,
                 &paths.final_path,
                 total,
+                coding,
                 req.destination.conflict,
                 req.checksum.as_ref(),
                 transferred,

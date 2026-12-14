@@ -6,32 +6,51 @@ import { Modal } from "../components/Modal";
 import { openMenuAt } from "../components/MenuHost";
 import { FileTile, ProgressBar } from "../components/Visuals";
 import { Icon } from "../design/icons";
-import { actions } from "../lib/actions";
-import { type ColumnDef, gridTemplate, minRowWidth, resolveColumns } from "../lib/columns";
+import { actions, patchSettings } from "../lib/actions";
+import {
+  type ColumnDef,
+  type ColumnKey,
+  gridTemplate,
+  minRowWidth,
+  reorderColumn,
+  resolveColumns,
+  stepVisibleColumn,
+} from "../lib/columns";
 import { formatBytes, formatDate, formatDuration, formatSpeed } from "../lib/format";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
-import { bytesLine, canPause, formatPct, metaLine, progressOf, statusView } from "../lib/present";
+import { bytesLine, canPause, displayName, formatPct, metaLine, progressOf, statusView } from "../lib/present";
 import { clickSelect, type MoveKey, moveSelect } from "../lib/selection";
 import { useApp } from "../lib/store";
-import { useUi } from "../lib/ui";
+import { toast, useUi } from "../lib/ui";
 import { EmptyState } from "./EmptyState";
 import { itemMenu } from "./itemMenu";
 import { useVisibleIds } from "./useListing";
 
 const ROW = { comfortable: 44, compact: 30 } as const;
 
+interface MarqueeBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export function DownloadTable() {
   const [imageViewer, setImageViewer] = useState<{ url: string; name: string } | null>(null);
   const openImage = useCallback((url: string, name: string) => setImageViewer({ url, name }), []);
   const ids = useVisibleIds();
   const visible = useApp((s) => s.settings?.appearance.visibleColumns);
+  const columnOrder = useApp((s) => s.settings?.appearance.columnOrder);
   const density = useApp((s) => s.settings?.appearance.density ?? "comfortable");
   const widths = useUi((s) => s.widths);
   const selection = useApp((s) => s.selection);
-  const cols = useMemo(() => resolveColumns(visible), [visible]);
+  const cols = useMemo(() => resolveColumns(visible, columnOrder), [visible, columnOrder]);
   const selected = useMemo(() => new Set(selection), [selection]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
+  const [announcement, setAnnouncement] = useState("");
   const rowH = ROW[density];
 
   const virt = useVirtualizer({
@@ -50,7 +69,7 @@ export function DownloadTable() {
     if (!ids.length && !known.current) return;
     const added = known.current ? new Set(ids.filter((id) => !known.current!.has(id))) : new Set<string>();
     known.current = new Set(ids);
-    setFresh(previous => previous.size || added.size ? added : previous);
+    setFresh((previous) => (previous.size || added.size ? added : previous));
     if (!added.size) return;
     const timer = window.setTimeout(() => setFresh(new Set()), 1600);
     return () => window.clearTimeout(timer);
@@ -84,12 +103,121 @@ export function DownloadTable() {
     e.preventDefault();
   };
 
-  const onRowMouseDown = useCallback((e: React.MouseEvent, id: string) => {
-    const st = useApp.getState();
-    if (e.button === 2 && st.selection.includes(id)) return; // right-click keeps a multi-selection
-    const next = clickSelect(ids, { selection: st.selection, anchor: st.anchor }, id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
-    st.select(next.selection, next.anchor);
-  }, [ids]);
+  const beginMarqueeCandidate = useCallback(
+    (e: React.MouseEvent, preSelection: string[], preAnchor: string | null) => {
+      if (e.button !== 0 || !ids.length) return;
+      const body = scrollRef.current;
+      const inner = innerRef.current;
+      if (!body || !inner) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest(".thead, .chk, button, a, input, .more, .row-actions, .row-lead--draggable")) return;
+      const bodyRect = body.getBoundingClientRect();
+      // Ignore clicks on the native scrollbars.
+      if (e.clientX >= bodyRect.left + body.clientWidth || e.clientY >= bodyRect.top + body.clientHeight) return;
+      if (e.clientY < bodyRect.top + 32) return;
+
+      const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+      const baseSelection = additive ? [...preSelection] : [];
+      const baseSet = new Set(baseSelection);
+      const innerOffsetTop = inner.offsetTop;
+      const startClientX = e.clientX;
+      const startClientY = e.clientY;
+      const startX = e.clientX - bodyRect.left + body.scrollLeft;
+      const startY = e.clientY - bodyRect.top + body.scrollTop - innerOffsetTop;
+
+      let curClientX = e.clientX;
+      let curClientY = e.clientY;
+      let active = false;
+      let raf = 0;
+
+      const updateMarquee = () => {
+        const rect = body.getBoundingClientRect();
+        const maxW = Math.max(inner.clientWidth, body.clientWidth);
+        const curX = Math.max(0, Math.min(maxW, curClientX - rect.left + body.scrollLeft));
+        const curY = Math.max(0, Math.min(ids.length * rowH, curClientY - rect.top + body.scrollTop - innerOffsetTop));
+        const left = Math.min(startX, curX);
+        const top = Math.min(startY, curY);
+        const width = Math.abs(curX - startX);
+        const height = Math.abs(curY - startY);
+        setMarquee({ left, top: Math.max(0, top), width, height });
+
+        const minY = Math.min(startY, curY);
+        const maxY = Math.max(startY, curY);
+        const first = Math.max(0, Math.floor(minY / rowH));
+        const last = Math.min(ids.length - 1, Math.floor(maxY / rowH));
+        const hit = maxY >= 0 && first <= last ? ids.slice(first, last + 1) : [];
+        const nextSel = additive ? [...baseSelection, ...hit.filter((id) => !baseSet.has(id))] : hit;
+        useApp.getState().select(nextSel, nextSel[nextSel.length - 1] ?? preAnchor);
+      };
+
+      const tickScroll = () => {
+        if (!active) return;
+        const rect = body.getBoundingClientRect();
+        const topZone = rect.top + 32 + 28;
+        const bottomZone = rect.bottom - 28;
+        let dy = 0;
+        if (curClientY < topZone) dy = -Math.min(18, Math.max(4, Math.ceil((topZone - curClientY) / 2)));
+        else if (curClientY > bottomZone) dy = Math.min(18, Math.max(4, Math.ceil((curClientY - bottomZone) / 2)));
+        if (dy !== 0) {
+          body.scrollTop += dy;
+          updateMarquee();
+        }
+        raf = window.requestAnimationFrame(tickScroll);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        window.removeEventListener("keydown", onEsc);
+        if (raf) window.cancelAnimationFrame(raf);
+        body.classList.remove("is-marquee");
+        setMarquee(null);
+      };
+
+      const onMove = (ev: MouseEvent) => {
+        curClientX = ev.clientX;
+        curClientY = ev.clientY;
+        if (!active) {
+          if (Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) <= 5) return;
+          active = true;
+          body.classList.add("is-marquee");
+          raf = window.requestAnimationFrame(tickScroll);
+        }
+        updateMarquee();
+      };
+
+      const onUp = () => cleanup();
+
+      const onEsc = (ev: KeyboardEvent) => {
+        if (ev.key !== "Escape") return;
+        if (active) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          useApp.getState().select(preSelection, preAnchor);
+        }
+        cleanup();
+      };
+
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+      window.addEventListener("keydown", onEsc, true);
+    },
+    [ids, rowH],
+  );
+
+  const onRowMouseDown = useCallback(
+    (e: React.MouseEvent, id: string) => {
+      const st = useApp.getState();
+      if (e.button === 2 && st.selection.includes(id)) return; // right-click keeps a multi-selection
+      const preSelection = st.selection;
+      const preAnchor = st.anchor;
+      const next = clickSelect(ids, { selection: preSelection, anchor: preAnchor }, id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
+      st.select(next.selection, next.anchor);
+      beginMarqueeCandidate(e, preSelection, preAnchor);
+    },
+    [ids, beginMarqueeCandidate],
+  );
 
   const onContextMenu = useCallback((e: React.MouseEvent, id: string) => {
     e.preventDefault();
@@ -102,6 +230,9 @@ export function DownloadTable() {
   return (
     <>
     <section className="table" style={{ ["--grid" as string]: template, ["--row-min" as string]: `${minWidth}px`, ["--row-h" as string]: `${rowH}px` }}>
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
       <div
         ref={scrollRef}
         className="table__body"
@@ -112,11 +243,17 @@ export function DownloadTable() {
         tabIndex={0}
         onKeyDown={onKeyDown}
         onMouseDown={(e) => {
-          if (e.target === e.currentTarget) useApp.getState().select([]);
+          if (e.target === e.currentTarget || e.target === innerRef.current) {
+            const st = useApp.getState();
+            const preSelection = st.selection;
+            const preAnchor = st.anchor;
+            if (!(e.shiftKey || e.ctrlKey || e.metaKey)) st.select([], null);
+            beginMarqueeCandidate(e, preSelection, preAnchor);
+          }
         }}
       >
-        <Header cols={cols} />
-        <div className="table__inner" style={{ height: virt.getTotalSize() }}>
+        <Header cols={cols} ids={ids} selected={selected} columnOrder={columnOrder} onAnnounce={setAnnouncement} />
+        <div ref={innerRef} className="table__inner" style={{ height: virt.getTotalSize() }}>
           {virt.getVirtualItems().map((v) => {
             const id = ids[v.index];
             return (
@@ -135,6 +272,13 @@ export function DownloadTable() {
               />
             );
           })}
+          {marquee && (
+            <div
+              className="marquee-box"
+              aria-hidden="true"
+              style={{ left: marquee.left, top: marquee.top, width: marquee.width, height: marquee.height }}
+            />
+          )}
         </div>
         {!ids.length && <EmptyState />}
       </div>
@@ -154,8 +298,29 @@ export function DownloadTable() {
   );
 }
 
-function Header({ cols }: { cols: ColumnDef[] }) {
+function Header({
+  cols,
+  ids,
+  selected,
+  columnOrder,
+  onAnnounce,
+}: {
+  cols: ColumnDef[];
+  ids: string[];
+  selected: Set<string>;
+  columnOrder?: string[];
+  onAnnounce: (msg: string) => void;
+}) {
   const sort = useApp((s) => s.sort);
+  const [dragCol, setDragCol] = useState<ColumnKey | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ key: ColumnKey; edge: "start" | "end" } | null>(null);
+  const justDraggedRef = useRef<ColumnKey | null>(null);
+  const headRef = useRef<HTMLDivElement>(null);
+
+  const selectedVisibleCount = ids.reduce((n, id) => n + (selected.has(id) ? 1 : 0), 0);
+  const allSelected = ids.length > 0 && selectedVisibleCount === ids.length;
+  const someSelected = selectedVisibleCount > 0 && !allSelected;
+
   const startResize = (e: React.PointerEvent, col: ColumnDef) => {
     e.preventDefault();
     e.stopPropagation();
@@ -174,18 +339,136 @@ function Header({ cols }: { cols: ColumnDef[] }) {
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
+
+  const startColDrag = (e: React.PointerEvent, col: ColumnDef) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest(".th__resize")) return;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    const rtl = document.documentElement.dir === "rtl";
+    let dragging = false;
+    let currentDrop: { key: ColumnKey; edge: "start" | "end" } | null = null;
+
+    const headerRects = () => {
+      const el = headRef.current;
+      if (!el) return [];
+      return Array.from(el.querySelectorAll<HTMLElement>("[data-col-key]")).map((node) => ({
+        key: node.dataset.colKey as ColumnKey,
+        rect: node.getBoundingClientRect(),
+      }));
+    };
+
+    const computeTarget = (clientX: number) => {
+      const items = headerRects();
+      if (!items.length) return null;
+      for (const item of items) {
+        if (clientX >= item.rect.left && clientX <= item.rect.right) {
+          const after = rtl ? clientX < item.rect.left + item.rect.width / 2 : clientX > item.rect.left + item.rect.width / 2;
+          return { key: item.key, edge: (after ? "end" : "start") as "start" | "end" };
+        }
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (rtl ? clientX > first.rect.right : clientX < first.rect.left) return { key: first.key, edge: "start" as const };
+      return { key: last.key, edge: "end" as const };
+    };
+
+    const move = (ev: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) <= 6) return;
+        dragging = true;
+        setDragCol(col.key);
+        document.body.classList.add("is-reordering-col");
+      }
+      currentDrop = computeTarget(ev.clientX);
+      setDropTarget(currentDrop);
+    };
+
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.classList.remove("is-reordering-col");
+      setDragCol(null);
+      setDropTarget(null);
+      if (dragging) {
+        justDraggedRef.current = col.key;
+        window.setTimeout(() => {
+          if (justDraggedRef.current === col.key) justDraggedRef.current = null;
+        }, 0);
+        if (currentDrop && currentDrop.key !== col.key) {
+          const visibleKeys = cols.map((c) => c.key);
+          const fromIdx = visibleKeys.indexOf(col.key);
+          let toIdx = visibleKeys.indexOf(currentDrop.key);
+          if (currentDrop.edge === "end") toIdx += 1;
+          if (fromIdx < toIdx) toIdx -= 1;
+          toIdx = Math.max(0, Math.min(visibleKeys.length - 1, toIdx));
+          const targetKey = visibleKeys[toIdx];
+          if (targetKey && targetKey !== col.key) {
+            const nextOrder = reorderColumn(columnOrder, col.key, targetKey);
+            void patchSettings({ appearance: { columnOrder: nextOrder } });
+            onAnnounce(t("Moved {column} column", { column: t(col.label) }));
+          }
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
   return (
-    <div className="thead cols" role="row">
-      <div role="columnheader" aria-label={t("Selection")} />
+    <div ref={headRef} className="thead cols" role="row">
+      <div role="columnheader" className="chk th-chk" aria-label={allSelected ? t("Clear selection") : t("Select all")}>
+        <Checkbox
+          checked={allSelected}
+          indeterminate={someSelected}
+          label={allSelected ? t("Clear selection") : t("Select all")}
+          onChange={() => {
+            const st = useApp.getState();
+            if (allSelected) st.select([], null);
+            else st.select(ids, ids[ids.length - 1] ?? null);
+          }}
+        />
+      </div>
       {cols.map((c) => {
         const active = c.sort && sort.key === c.sort;
+        const isDragging = dragCol === c.key;
+        const dropEdge = dropTarget?.key === c.key && dropTarget.key !== dragCol ? dropTarget.edge : null;
         return (
           <div
             key={c.key}
+            data-col-key={c.key}
             role="columnheader"
+            tabIndex={0}
             aria-sort={active ? (sort.dir === 1 ? "ascending" : "descending") : undefined}
-            className={`th${c.align ? " num" : ""}${active ? " sorted" : ""}${c.sort ? " sortable" : ""}`}
-            onClick={() => c.sort && useApp.getState().setSort(c.sort)}
+            className={`th${c.align ? " num" : ""}${active ? " sorted" : ""}${c.sort ? " sortable" : ""}${isDragging ? " th--dragging" : ""}${dropEdge ? ` th--drop-${dropEdge}` : ""}`}
+            onPointerDown={(e) => startColDrag(e, c)}
+            onClick={() => {
+              if (justDraggedRef.current === c.key) {
+                justDraggedRef.current = null;
+                return;
+              }
+              if (c.sort) useApp.getState().setSort(c.sort);
+            }}
+            onKeyDown={(e) => {
+              if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+                e.preventDefault();
+                e.stopPropagation();
+                const rtl = document.documentElement.dir === "rtl";
+                const delta = ((e.key === "ArrowLeft" ? -1 : 1) * (rtl ? -1 : 1)) as -1 | 1;
+                const nextOrder = stepVisibleColumn(columnOrder, cols.map((x) => x.key), c.key, delta);
+                if (nextOrder) {
+                  void patchSettings({ appearance: { columnOrder: nextOrder } });
+                  onAnnounce(t("Moved {column} column", { column: t(c.label) }));
+                }
+                return;
+              }
+              if (!e.altKey && (e.key === "Enter" || e.key === " ") && c.sort) {
+                e.preventDefault();
+                e.stopPropagation();
+                useApp.getState().setSort(c.sort);
+              }
+            }}
           >
             <span className="th__label">{t(c.label)}</span>
             {active && <Icon name={sort.dir === 1 ? "chevron-up" : "chevron-down"} size={12} strokeWidth={2.2} />}
@@ -220,6 +503,7 @@ const Row = memo(function Row({ id, index, top, cols, selected, fresh, compact, 
   const previousStatus = useRef(status);
   const [justCompleted, setJustCompleted] = useState(false);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const suppressPreviewRef = useRef(false);
   const previewableImage = /\.(?:avif|bmp|gif|jfif|jpe?g|png|webp)$/i.test(item?.fileName ?? "");
   useEffect(() => {
     const completedNow = status === "completed" && previousStatus.current !== "completed";
@@ -232,10 +516,10 @@ const Row = memo(function Row({ id, index, top, cols, selected, fresh, compact, 
   useEffect(() => {
     let current = true;
     setImagePreview(null);
-    if (!item || item.status !== "completed" || status !== "completed" || item.trashed || !previewableImage) return () => { current = false; };
+    if (!item || item.status !== "completed" || status !== "completed" || item.trashed || item.fileMissing || !previewableImage) return () => { current = false; };
     void api.imagePreviewUrl(id).then((url) => { if (current) setImagePreview(url); }).catch(() => undefined);
     return () => { current = false; };
-  }, [id, status, item?.status, item?.trashed, item?.fileName, item?.saveDir, previewableImage]);
+  }, [id, status, item?.status, item?.trashed, item?.fileMissing, item?.fileName, item?.saveDir, previewableImage]);
   useEffect(() => {
     let current = true;
     if (!item || item.kind !== "video" || item.media?.duration || status !== "completed") return () => { current = false; };
@@ -247,14 +531,73 @@ const Row = memo(function Row({ id, index, top, cols, selected, fresh, compact, 
   const p = progressOf(item, progress);
   const statusShown = cols.some((c) => c.key === "status");
   const live = status === "downloading";
+  const missing = status === "completed" && !!item.fileMissing;
+  const canDragOut = status === "completed" && !missing && !item.trashed;
+
+  const startDragOut = (e: React.PointerEvent) => {
+    if (!canDragOut || e.button !== 0) return;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let launched = false;
+    const move = (ev: PointerEvent) => {
+      if (launched) return;
+      if (Math.hypot(ev.clientX - x0, ev.clientY - y0) <= 6) return;
+      launched = true;
+      suppressPreviewRef.current = true;
+      cleanup();
+      const st = useApp.getState();
+      const dragIds = st.selection.includes(id)
+        ? st.selection.filter((sid) => {
+            const si = st.items[sid];
+            return si && si.status === "completed" && !si.fileMissing && !si.trashed;
+          })
+        : [id];
+      const finalIds = dragIds.length ? dragIds : [id];
+      void api
+        .startDrag(finalIds)
+        .then((res) => {
+          if (!res.started && res.missingIds.length) {
+            toast(t("This file is no longer on disk"));
+          }
+        })
+        .catch(() => {});
+      window.setTimeout(() => {
+        suppressPreviewRef.current = false;
+      }, 200);
+    };
+    const up = () => cleanup();
+    const cleanup = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
 
   const cell = (c: ColumnDef) => {
     switch (c.key) {
       case "name":
         return (
           <div className="namecell" key="name">
-            <span className="row-lead">
-              <FileTile item={item} size={compact ? 20 : 28} thumbWidth={compact ? 28 : 44} previewUrl={imagePreview} duration={videoDuration} onPreview={imagePreview ? () => onOpenImage(imagePreview, item.fileName) : undefined} />
+            <span
+              className={`row-lead${canDragOut ? " row-lead--draggable" : ""}`}
+              data-tip={canDragOut ? t("Drag to move or attach file") : undefined}
+              onPointerDown={startDragOut}
+            >
+              <FileTile
+                item={item}
+                size={compact ? 20 : 28}
+                thumbWidth={compact ? 28 : 44}
+                previewUrl={imagePreview}
+                duration={videoDuration}
+                onPreview={
+                  imagePreview
+                    ? () => {
+                        if (!suppressPreviewRef.current) onOpenImage(imagePreview, item.fileName);
+                      }
+                    : undefined
+                }
+              />
             </span>
             <div className="name">
               <div className="name__t" title={item.fileName}>
@@ -271,6 +614,16 @@ const Row = memo(function Row({ id, index, top, cols, selected, fresh, compact, 
           </div>
         );
       case "status":
+        if (missing) {
+          return (
+            <div key="status" className="st" data-tip={t("This file is no longer on disk")}>
+              <span className="badge badge--missing">
+                <span className="status-dot status-dot--missing" aria-hidden="true" />
+                {t("File missing")}
+              </span>
+            </div>
+          );
+        }
         return (
           <div key="status" className={`st st--${sv.tone}`} data-tip={sv.detail !== sv.label ? sv.detail : undefined}>
             <Icon name={sv.icon} size={13} strokeWidth={2} />
@@ -278,7 +631,12 @@ const Row = memo(function Row({ id, index, top, cols, selected, fresh, compact, 
           </div>
         );
       case "progress": {
-        const left = status === "completed" ? (
+        const left = missing ? (
+          <span className="badge badge--missing">
+            <span className="status-dot status-dot--missing" aria-hidden="true" />
+            {!statusShown && <span>{t("File missing")}</span>}
+          </span>
+        ) : status === "completed" ? (
           <span className={`st st--${sv.tone} prog__complete`}>
             <Icon name={sv.icon} size={12} strokeWidth={2} />
             {!statusShown && <span>{sv.label}</span>}
@@ -334,7 +692,7 @@ const Row = memo(function Row({ id, index, top, cols, selected, fresh, compact, 
       case "category":
         return (
           <div className="muted ellipsis" key="category">
-            {categories.find((x) => x.id === item.category)?.name ?? item.category}
+            {displayName(categories.find((x) => x.id === item.category)?.name ?? item.category)}
           </div>
         );
       case "description":
@@ -388,14 +746,16 @@ const Row = memo(function Row({ id, index, top, cols, selected, fresh, compact, 
         </button>
       </div>
       <div className="row-actions" onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-        {item.status === "completed" ? (
+        {missing ? (
+          <IconButton icon="retry" label={t("Redownload")} size={16} onClick={() => actions.redownload(id)} />
+        ) : item.status === "completed" ? (
           <IconButton icon="open-file" label={t("Open")} size={16} onClick={() => actions.open(id)} />
         ) : canPause(status) ? (
           <IconButton icon="pause" label={t("Pause")} size={16} onClick={() => actions.pause([id])} />
         ) : (
           <IconButton icon="resume" label={t("Resume")} size={16} onClick={() => actions.resume([id])} />
         )}
-        <IconButton icon="folder-open" label={t("Show in folder")} size={16} onClick={() => actions.reveal(id)} />
+        {!missing && <IconButton icon="folder-open" label={t("Show in folder")} size={16} onClick={() => actions.reveal(id)} />}
         <IconButton icon="link" label={t("Copy link")} size={16} onClick={() => void actions.copyLinks([id])} />
       </div>
     </div>

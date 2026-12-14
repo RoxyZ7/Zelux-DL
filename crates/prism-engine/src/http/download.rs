@@ -14,6 +14,7 @@ use super::client::ClientSpec;
 use super::fetcher::{HttpFactory, HttpFetcher, ProbeMode};
 use super::{HttpCtx, Sources, Validators, base_headers, strong_etag};
 use crate::backoff::Backoff;
+use crate::encoding::Coding;
 use crate::engine::EngineInner;
 use crate::error::EngineError;
 use crate::hostlimits::HostPermit;
@@ -376,7 +377,15 @@ async fn setup(
                 total.filter(|_| ranged),
                 fixed_path.as_deref(),
             )?;
-            record_meta(job, &ctx, &probe.info, total, ranged, &prepared);
+            record_meta(
+                job,
+                &ctx,
+                &probe.info,
+                total,
+                ranged,
+                probe.coding,
+                &prepared,
+            );
             let Prepared {
                 final_path,
                 part_path,
@@ -444,6 +453,7 @@ fn record_meta(
     info: &ProbeInfo,
     total: Option<u64>,
     ranged: bool,
+    coding: Coding,
     p: &Prepared,
 ) {
     let mut m = job.meta();
@@ -452,6 +462,7 @@ fn record_meta(
     m.etag = info.etag.clone();
     m.last_modified = info.last_modified.clone();
     m.resumable = ranged;
+    m.coding = coding;
     m.part_path = Some(p.part_path.clone());
     m.final_path = Some(p.final_path.clone());
 }

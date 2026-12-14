@@ -43,6 +43,7 @@ export type InternalMessage =
   | { kind: 'refreshStatus' }
   | { kind: 'retryConnection' }
   | { kind: 'downloadMedia'; tabId: number; key: string }
+  | { kind: 'clearMedia'; tabId: number }
   | { kind: 'openPostMediaPicker'; tabId: number }
   | { kind: 'probePostMedia'; tabId: number; useSession: boolean }
   | { kind: 'downloadPostMedia'; tabId: number; useSession: boolean; media: { url: string; extension: string; httpHeaders?: Record<string, string>; index: number }[] }

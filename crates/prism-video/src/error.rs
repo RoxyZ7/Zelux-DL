@@ -144,3 +144,31 @@ Tip: sign in to the site in your browser, then choose that browser under Setting
         ""
     }
 }
+
+/// Scrubs embedded `user:pass@` credentials from proxy URLs before surfacing logs or errors.
+pub fn redact_proxy_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(scheme_end) = rest.find("://") {
+        let after_scheme = scheme_end + 3;
+        out.push_str(&rest[..after_scheme]);
+        let tail = &rest[after_scheme..];
+        let auth_end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+            .unwrap_or(tail.len());
+        let segment = &tail[..auth_end];
+        if let Some(at) = segment.rfind('@') {
+            let before_at = &segment[..at];
+            if !before_at.contains('/') {
+                out.push_str("***@");
+                out.push_str(&segment[at + 1..]);
+                rest = &tail[auth_end..];
+                continue;
+            }
+        }
+        out.push_str(segment);
+        rest = &tail[auth_end..];
+    }
+    out.push_str(rest);
+    out
+}

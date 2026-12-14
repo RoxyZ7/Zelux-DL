@@ -15,7 +15,8 @@ import { COMPLETE_SOUNDS } from "../../lib/sounds";
 import { playSound, useApp } from "../../lib/store";
 import type { Settings } from "../../lib/types";
 import { attempt, toast, useUi } from "../../lib/ui";
-import { pickFile, pickFolder, pickSavePath } from "../../lib/win";
+import { pickFile, pickFolder, pickSavePath, copyText } from "../../lib/win";
+import { changeZoom, clampZoom, formatZoom, stepZoom, ZOOM_STEPS } from "../../lib/zoom";
 import { scheduleSummary } from "./SchedulerSheet";
 
 export const SECTIONS: { id: string; label: string; icon: IconName; group?: boolean }[] = [
@@ -87,9 +88,9 @@ function Group({ title, children }: { title?: string; children: ReactNode }) {
   );
 }
 
-const Toggle = ({ title, hint, value, onChange }: { title: string; hint?: string; value: boolean; onChange: (v: boolean) => void }) => (
-  <Row title={title} hint={hint}>
-    <Switch checked={value} label={title} onChange={onChange} />
+const Toggle = ({ title, hint, value, onChange, disabled }: { title: string; hint?: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) => (
+  <Row title={title} hint={hint} disabled={disabled}>
+    <Switch checked={value} label={title} disabled={disabled} onChange={onChange} />
   </Row>
 );
 
@@ -506,6 +507,34 @@ function Appearance({ s }: { s: Settings }) {
           <Row title={t("Details pane")} hint={t("Connections, speed and info under the list")}>
             <Switch checked={useUi.getState().bottomOpen && !s.appearance.compactView} disabled={s.appearance.compactView} label={t("Details pane")} onChange={(v) => useUi.getState().setBottom({ bottomOpen: v })} />
           </Row>
+          <Row title={t("Interface size")} hint={t("Scale text and controls (Ctrl + / - / 0)")}>
+            <div className="inline">
+              <div className="stepper" role="group" aria-label={t("Interface size")}>
+                <button
+                  type="button"
+                  aria-label={t("Decrease {label}", { label: t("Interface size") })}
+                  disabled={clampZoom(s.appearance.zoom ?? 1) <= ZOOM_STEPS[0]}
+                  onClick={() => void changeZoom(stepZoom(s.appearance.zoom ?? 1, -1))}
+                >
+                  <Icon name="minus" size={14} />
+                </button>
+                <b className="tnum zoom-stepper__val">{formatZoom(s.appearance.zoom ?? 1)}</b>
+                <button
+                  type="button"
+                  aria-label={t("Increase {label}", { label: t("Interface size") })}
+                  disabled={clampZoom(s.appearance.zoom ?? 1) >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+                  onClick={() => void changeZoom(stepZoom(s.appearance.zoom ?? 1, 1))}
+                >
+                  <Icon name="plus" size={14} />
+                </button>
+              </div>
+              {Math.abs((s.appearance.zoom ?? 1) - 1) > 0.005 && (
+                <button type="button" className="btn btn--sm" onClick={() => void changeZoom(1.0)}>
+                  {t("Reset zoom")}
+                </button>
+              )}
+            </div>
+          </Row>
         </Group>
       </div>
     </>
@@ -784,6 +813,13 @@ function Video({ s }: { s: Settings }) {
         <Row title={t("Subtitle languages")} hint={t("e.g. en.*, cs, all")}>
           <TextField value={s.video.subtitleLangs} onCommit={(v) => save({ video: { subtitleLangs: v } })} label={t("Subtitle languages")} mono />
         </Row>
+        <Toggle
+          title={t("Include auto-generated subtitles")}
+          hint={!s.video.embedSubtitles ? t("Turn on Embed subtitles first") : t("Use web-generated captions when manual subtitles are unavailable")}
+          value={s.video.autoSubtitles ?? false}
+          disabled={!s.video.embedSubtitles}
+          onChange={(v) => save({ video: { autoSubtitles: v } })}
+        />
         <Toggle title={t("Embed thumbnail")} value={s.video.embedThumbnail} onChange={(v) => save({ video: { embedThumbnail: v } })} />
         <Toggle title={t("Embed metadata")} value={s.video.embedMetadata} onChange={(v) => save({ video: { embedMetadata: v } })} />
         <Toggle title={t("Embed chapters")} value={s.video.embedChapters} onChange={(v) => save({ video: { embedChapters: v } })} />
@@ -852,6 +888,18 @@ function SchedulerShortcut() {
 
 function Advanced({ s }: { s: Settings }) {
   const dataDir = useApp((st) => st.dataDir);
+  const [integration, setIntegration] = useState<IntegrationStatus | null>(null);
+  useEffect(() => {
+    void api.integrationStatus().then(setIntegration, () => undefined);
+  }, []);
+  const mcpEnabled = s.mcp?.enabled ?? false;
+  const hostRaw = integration?.hostPath?.trim() || "zeluxdl-native-host";
+  const hostBin = hostRaw.includes(" ") ? `"${hostRaw}"` : hostRaw;
+  const mcpCmd = `${hostBin} mcp`;
+  const cliCmd = `${hostBin} list --json`;
+  const copyCmd = (cmd: string) => {
+    void copyText(cmd).then(() => toast(t("Command copied"), { kind: "success" }));
+  };
   const date = new Date().toISOString().slice(0, 10);
   const json = [{ name: "JSON", extensions: ["json"] }];
   const exp = async (kind: "list" | "settings" | "diagnostics") => {
@@ -926,6 +974,48 @@ function Advanced({ s }: { s: Settings }) {
           <button type="button" className="btn btn--sm" onClick={() => save({ onboardingDone: false })}>
             {t("Start")}
           </button>
+        </Row>
+      </Group>
+      <Group title={t("AI agents & command line (MCP)")}>
+        <div className="banner banner--warn mcp-banner" role="note">
+          <Icon name="shield" size={18} />
+          <div>
+            <b>{t("Local agent access")}</b>
+            <div className="t-small">
+              {t("When enabled, AI tools and scripts on this computer can add, pause, resume, and list downloads. Removing items via MCP never deletes files on disk.")}
+            </div>
+          </div>
+        </div>
+        <Toggle
+          title={t("Let AI agents and scripts use ZeluxDL")}
+          value={mcpEnabled}
+          onChange={(v) => save({ mcp: { enabled: v } })}
+        />
+        <Row title={t("MCP server command")}>
+          <div className="mcp-cmd">
+            <code className="t-mono" title={mcpCmd}>{mcpCmd}</code>
+            <button type="button" className="btn btn--sm" onClick={() => copyCmd(mcpCmd)}>
+              <Icon name="copy" size={14} /> {t("Copy")}
+            </button>
+          </div>
+        </Row>
+        <Row title={t("CLI quick check")}>
+          <div className="mcp-cmd">
+            <code className="t-mono" title={cliCmd}>{cliCmd}</code>
+            <button type="button" className="btn btn--sm" onClick={() => copyCmd(cliCmd)}>
+              <Icon name="copy" size={14} /> {t("Copy")}
+            </button>
+          </div>
+        </Row>
+        <Row title={t("CLI status")}>
+          {integration ? (
+            <span className={`badge ${integration.hostExists ? "badge--success" : "badge--warning"}`}>
+              <Icon name={integration.hostExists ? "status-completed" : "warning"} size={12} strokeWidth={2} />
+              {integration.hostExists ? t("Ready on this PC") : t("Host binary not found")}
+            </span>
+          ) : (
+            <span className="hint">{t("Checking…")}</span>
+          )}
         </Row>
       </Group>
     </>

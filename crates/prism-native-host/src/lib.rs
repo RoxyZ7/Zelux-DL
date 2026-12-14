@@ -21,9 +21,13 @@ pub mod protocol;
 pub mod registration;
 
 #[cfg(feature = "host")]
+pub mod cli;
+#[cfg(feature = "host")]
 pub mod host;
 #[cfg(feature = "host")]
 pub mod ipc;
+#[cfg(feature = "host")]
+pub mod mcp;
 
 /// Native messaging host name (the manifest `name` and registry key name).
 pub const HOST_NAME: &str = "dev.zeluxdl.host";

@@ -20,12 +20,14 @@ export function Toolbar() {
   const limiter = useApp((s) => s.settings?.downloads.speedLimiterEnabled ?? false);
   const limit = useApp((s) => s.settings?.downloads.speedLimit ?? 0);
   const hasFinished = useApp((s) => Object.values(s.items).some((i) => i.status === "completed" && !i.trashed));
+  const hasStartable = useApp((s) => Object.values(s.items).some((i) => !i.trashed && (canResume(i.status) || i.status === "queued")));
   const ui = useUi.getState;
 
   const queue = queues.find((q) => q.id === (view.kind === "queue" ? view.id : "main")) ?? queues[0];
   const anyResumable = sel.some((i) => canResume(i.status) || i.status === "queued");
   const anyPausable = sel.some((i) => canPause(i.status));
   const openMore = (e: React.MouseEvent<HTMLButtonElement>) => openMenuAt(e.currentTarget, [
+    { label: t("Start all"), icon: "play", disabled: !hasStartable, onSelect: actions.startAll },
     { label: t("Stop all"), icon: "stop-all", onSelect: actions.pauseAll },
     { label: t("Remove completed from the list"), icon: "delete-completed", disabled: !hasFinished, onSelect: () => void attempt(api.removeCompleted(), t("Could not remove completed downloads")) },
     { separator: true },
@@ -45,6 +47,7 @@ export function Toolbar() {
       </button>
       <IconButton icon="resume" label={t("Resume")} kbd="Space" disabled={!anyResumable} onClick={() => actions.resume(selection)} />
       <IconButton icon="pause" label={t("Pause")} kbd="Space" disabled={!anyPausable} onClick={() => actions.pause(selection)} />
+      <IconButton className="toolbar__secondary" icon="play" label={t("Start all")} disabled={!hasStartable} onClick={actions.startAll} />
       <IconButton className="toolbar__secondary" icon="stop-all" label={t("Stop all")} onClick={actions.pauseAll} />
       <span className="tb-sep" />
       <IconButton icon="delete" label={t("Delete")} kbd="Del" disabled={!selection.length} onClick={() => actions.requestDelete(selection)} />

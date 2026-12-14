@@ -16,6 +16,7 @@ import type {
   Settings,
   SniffedStream,
   StartMode,
+  Statistics,
   VideoCapture,
 } from "./types";
 
@@ -197,6 +198,7 @@ export const api = {
 
   getVideo: (id: string) => invoke<VideoCapture | null>("get_video", { id }),
   openVideoUrl: (url: string) => invoke<VideoCapture>("open_video_url", { url }),
+  openVideoUrls: (urls: string[], duplicatesRemoved?: number) => invoke<VideoCapture>("open_video_urls", { urls, duplicatesRemoved }),
   probeVideo: (url: string, cookies?: string | null, userAgent?: string | null) => invoke<VideoProbe>("probe_video", { url, cookies, userAgent }),
   confirmVideo: (decision: VideoDecision) => invoke<number>("confirm_video", { decision }),
   addPostMedia: (args: { pageUrl: string; media: { url: string; extension: string; httpHeaders?: Record<string, string>; index: number }[]; cookies?: string; userAgent?: string; saveDir?: string; mode: StartMode }) =>
@@ -293,9 +295,14 @@ export const api = {
   nativeMaterial: () => invoke<boolean>("native_material"),
   setUiLanguage: (language: string) => invoke<void>("set_ui_language", { language }),
   removeDeletedFiles: () => invoke<number>("remove_deleted_files"),
+  refreshMissingFiles: () => invoke<number>("refresh_missing_files"),
+  startDrag: (ids: string[]) => invoke<{ started: boolean; missingIds: string[] }>("start_drag", { ids }),
+  setZoom: (scale: number) => invoke<void>("set_zoom", { scale }),
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   quit: () => invoke<void>("quit_app"),
   freeSpace: (path: string) => invoke<number | null>("free_space", { path }),
+  getStatistics: () => invoke<Statistics>("get_statistics"),
+  clearStatistics: () => invoke<void>("clear_statistics"),
 };
 
 export interface ToolInfo {
@@ -396,7 +403,7 @@ export interface VideoInfo {
   isLive: boolean;
   liveStatus?: string | null;
   chapters: unknown[];
-  subtitles: Record<string, SubtitleTrack | SubtitleTrack[] | unknown>;
+  subtitles: SubtitleTrack[] | Record<string, SubtitleTrack | SubtitleTrack[] | unknown>;
   formats: unknown[];
   choices: VideoChoice[];
   hasDrm: boolean;

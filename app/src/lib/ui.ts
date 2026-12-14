@@ -58,10 +58,11 @@ interface Persisted {
   bottomTab: "connections" | "speed" | "info";
   bottomHeight: number;
   widths: Partial<Record<ColumnKey, number>>;
+  sidebarCollapsed: boolean;
 }
 
 function load(): Persisted {
-  const fallback: Persisted = { bottomOpen: true, bottomTab: "connections", bottomHeight: 248, widths: {} };
+  const fallback: Persisted = { bottomOpen: true, bottomTab: "connections", bottomHeight: 248, widths: {}, sidebarCollapsed: false };
   try {
     return { ...fallback, ...JSON.parse(localStorage.getItem(LS) ?? "{}") };
   } catch {
@@ -77,7 +78,13 @@ function save(p: Persisted) {
   }
 }
 
-export type StatusFilter = "all" | "active" | "queued" | "completed" | "failed";
+export type StatusFilter = "all" | "active" | "queued" | "completed" | "failed" | "missing";
+
+export interface ZoomHudState {
+  scale: number;
+  label: string;
+  tick: number;
+}
 
 interface UiState extends Persisted {
   filter: StatusFilter;
@@ -88,6 +95,7 @@ interface UiState extends Persisted {
   toasts: Toast[];
   searchFocus: number;
   dragOver: boolean;
+  zoomHud: ZoomHudState | null;
 
   openSheet: (s: Sheet) => void;
   closeSheet: () => void;
@@ -98,11 +106,22 @@ interface UiState extends Persisted {
   focusSearch: () => void;
   setBottom: (p: Partial<Pick<Persisted, "bottomOpen" | "bottomTab" | "bottomHeight">>) => void;
   setWidth: (key: ColumnKey, w: number) => void;
+  setSidebarCollapsed: (v: boolean) => void;
+  toggleSidebar: () => void;
   setDragOver: (v: boolean) => void;
+  showZoomHud: (scale: number, label: string) => void;
   dismissToast: (id: number) => void;
 }
 
-const persisted = (s: UiState): Persisted => ({ bottomOpen: s.bottomOpen, bottomTab: s.bottomTab, bottomHeight: s.bottomHeight, widths: s.widths });
+const persisted = (s: UiState): Persisted => ({
+  bottomOpen: s.bottomOpen,
+  bottomTab: s.bottomTab,
+  bottomHeight: s.bottomHeight,
+  widths: s.widths,
+  sidebarCollapsed: s.sidebarCollapsed,
+});
+
+let zoomHudTimer: number | undefined;
 
 export const useUi = create<UiState>((set, get) => ({
   ...load(),
@@ -114,6 +133,7 @@ export const useUi = create<UiState>((set, get) => ({
   toasts: [],
   searchFocus: 0,
   dragOver: false,
+  zoomHud: null,
 
   openSheet: (sheet) => set({ sheet, menu: null }),
   closeSheet: () => set({ sheet: null, menu: null }),
@@ -130,7 +150,23 @@ export const useUi = create<UiState>((set, get) => ({
     set({ widths: { ...get().widths, [key]: Math.round(w) } });
     save(persisted(get()));
   },
+  setSidebarCollapsed: (sidebarCollapsed) => {
+    set({ sidebarCollapsed });
+    save(persisted(get()));
+  },
+  toggleSidebar: () => {
+    const sidebarCollapsed = !get().sidebarCollapsed;
+    set({ sidebarCollapsed });
+    save(persisted(get()));
+  },
   setDragOver: (dragOver) => set({ dragOver }),
+  showZoomHud: (scale, label) => {
+    if (zoomHudTimer) window.clearTimeout(zoomHudTimer);
+    set((s) => ({ zoomHud: { scale, label, tick: (s.zoomHud?.tick ?? 0) + 1 } }));
+    zoomHudTimer = window.setTimeout(() => {
+      useUi.setState({ zoomHud: null });
+    }, 1200);
+  },
   dismissToast: (id) => set({ toasts: get().toasts.filter((x) => x.id !== id) }),
 }));
 
