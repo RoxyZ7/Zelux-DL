@@ -1,3 +1,12 @@
+# ZeluxDL 2.0.7
+
+## What's new
+
+- Add a persistent Statistics view with daily 30-day charts, top domains and categories, table view toggle, and clear-statistics controls stored separately from download lists.
+- Add an optional local MCP server (`13` tools) and CLI commands in `zeluxdl-native-host`, disabled by default with non-destructive list removal and a dedicated Settings section under Advanced.
+- Add multi-YouTube link paste/drop support, Windows notification click-to-open for completed files, drag-out for completed items, narrow sidebar, select-all/marquee selection, column reordering, category moves, soft missing-file status, and 80%–200% UI zoom.
+- Fix gzip double-decompression handling, upgrade `librqbit` to `9.1.0`, forward proxy/bypass and auto-generated subtitle options to video downloads, refine split-archive and deduplicated stream detection in the browser extension, and update Windows startup and portable packaging.
+
 # ZeluxDL 2.0.6
 
 ## What's new
