@@ -55,6 +55,7 @@ export interface DownloadItem {
   mirrors: string[];
   grabberProject?: string | null;
   media?: MediaInfo | null;
+  fileMissing?: boolean;
 }
 
 export interface Progress {
@@ -195,9 +196,11 @@ export interface Settings {
     reduceTransparency: boolean;
     windowMaterial: boolean;
     visibleColumns: string[];
+    columnOrder?: string[];
     /** Just the download list: no sidebar, details pane or tips. */
     compactView: boolean;
     progressStyle?: "rainbow" | "neon" | "cyber" | "clean";
+    zoom?: number;
   };
   downloads: {
     defaultDir: string;
@@ -256,6 +259,7 @@ export interface Settings {
     youtubeMixLimit: number;
     concurrentDownloads: number;
     embedSubtitles: boolean;
+    autoSubtitles: boolean;
     subtitleLangs: string;
     embedThumbnail: boolean;
     embedMetadata: boolean;
@@ -276,10 +280,46 @@ export interface Settings {
     /** "" = Models in the download folder. */
     folder: string;
   };
+  mcp?: {
+    enabled: boolean;
+  };
   shortcuts: Record<string, string>;
   onboardingDone: boolean;
   /** The app version whose "What's new" was shown ("" before 1.1.0). */
   lastSeenVersion: string;
+}
+
+export interface StatTotal {
+  files: number;
+  bytes: number;
+}
+
+export interface DailyStat {
+  date: string;
+  files: number;
+  bytes: number;
+}
+
+export interface SiteStat {
+  host: string;
+  files: number;
+  bytes: number;
+}
+
+export interface CategoryStat {
+  category: string;
+  files: number;
+  bytes: number;
+}
+
+export interface Statistics {
+  today: StatTotal;
+  last7Days: StatTotal;
+  last30Days: StatTotal;
+  allTime: StatTotal;
+  daily: DailyStat[];
+  topSites: SiteStat[];
+  topCategories: CategoryStat[];
 }
 
 export type CaptureSource = "manual" | "browser" | "clipboard" | "batch" | "grabber";
@@ -339,6 +379,8 @@ export interface VideoCapture {
   /** Temporary browser context supplied after the user explicitly starts a post picker. */
   cookies?: string | null;
   userAgent?: string | null;
+  urls?: string[];
+  duplicatesRemoved?: number;
 }
 
 export type StartMode = { type: "now" } | { type: "later" } | { type: "queue"; queueId: string };

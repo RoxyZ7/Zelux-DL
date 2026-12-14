@@ -7,12 +7,13 @@ import { Icon } from "../design/icons";
 import { actions } from "../lib/actions";
 import { formatBytes, formatDate, formatDuration, formatSpeed } from "../lib/format";
 import { t, tk } from "../lib/i18n";
+import { openUrl } from "../lib/links";
 import { fullPath } from "../lib/paths";
-import { progressOf, statusView } from "../lib/present";
+import { displayName, progressOf, sourcePageUrl, statusView } from "../lib/present";
 import { Ring } from "../lib/ring";
 import { useApp } from "../lib/store";
 import type { ItemDetails } from "../lib/types";
-import { useUi } from "../lib/ui";
+import { attempt, useUi } from "../lib/ui";
 import { copyText } from "../lib/win";
 import { useVisibleIds } from "./useListing";
 
@@ -192,29 +193,44 @@ function InfoTab({ id }: { id: string }) {
   const queue = useApp((s) => s.queues.find((q) => q.id === item?.queueId)?.name);
   if (!item) return null;
   const p = progressOf(item, progress);
-  const rows: [string, ReactNode, string?][] = [
+  const sourceUrl = sourcePageUrl(item);
+  const showSource = sourceUrl && sourceUrl !== item.url && sourceUrl !== item.finalUrl;
+  const statusDetail = item.status === "completed" && item.fileMissing ? t("File missing") : statusView(item, progress).detail;
+  const rows: [string, ReactNode, string?, string?][] = [
     [t("Address"), item.url, item.url],
-    ...(item.finalUrl && item.finalUrl !== item.url ? ([[t("Final address"), item.finalUrl, item.finalUrl]] as [string, ReactNode, string][]) : []),
+    ...(item.finalUrl && item.finalUrl !== item.url ? ([[t("Final address"), item.finalUrl, item.finalUrl]] as [string, ReactNode, string?, string?][]) : []),
+    ...(showSource ? ([[t("Source page"), sourceUrl, sourceUrl, sourceUrl]] as [string, ReactNode, string?, string?][]) : []),
     [t("Saved to"), fullPath(item.saveDir, item.fileName), fullPath(item.saveDir, item.fileName)],
-    [t("Status"), statusView(item, progress).detail],
+    [t("Status"), statusDetail],
     [t("Size"), t("{done} of {total}", { done: formatBytes(p.done), total: formatBytes(p.total) })],
     [t("Resume"), item.resumable === false ? t("Not supported — restarts from zero") : item.resumable ? t("Supported") : t("Unknown")],
-    [t("Category"), cat ?? item.category],
-    [t("Queue"), queue ?? "—"],
+    [t("Category"), displayName(cat ?? item.category)],
+    [t("Queue"), queue ? displayName(queue) : "—"],
     [t("Connections"), String(item.connections)],
     [t("Speed limit"), item.speedLimit ? `${formatBytes(item.speedLimit)}/s` : t("None")],
     [t("Added"), formatDate(item.addedAt)],
     [t("Finished"), formatDate(item.finishedAt)],
     [t("Checksum"), item.checksum || "—"],
-    ...(item.description ? ([[t("Description"), item.description]] as [string, ReactNode][]) : []),
+    ...(item.description ? ([[t("Description"), item.description]] as [string, ReactNode, string?, string?][]) : []),
   ];
   return (
     <dl className="kv">
-      {rows.map(([k, v, copy]) => (
+      {rows.map(([k, v, copy, openHref]) => (
         <div key={k} className="kv__row">
           <dt>{k}</dt>
           <dd className={copy ? "t-mono selectable" : "selectable"}>
             {v}
+            {openHref && (
+              <button
+                type="button"
+                className="kv__copy"
+                aria-label={t("Open source page")}
+                data-tip={t("Open source page")}
+                onClick={() => void attempt(openUrl(openHref))}
+              >
+                <Icon name="external" size={13} />
+              </button>
+            )}
             {copy && (
               <button type="button" className="kv__copy" aria-label={t("Copy {field}", { field: k })} data-tip={t("Copy")} onClick={() => void copyText(copy)}>
                 <Icon name="copy" size={13} />

@@ -163,6 +163,9 @@ pub struct DownloadItem {
     pub resume: Option<serde_json::Value>,
     /// Video job details (title, thumbnail, chosen format) for UI display.
     pub media: Option<MediaInfo>,
+    /// Soft status flag: `status` stays `Completed` when the finished file is no longer on disk.
+    #[serde(default)]
+    pub file_missing: bool,
 }
 
 impl DownloadItem {

@@ -38,13 +38,13 @@ fn spec(kind: &str) -> Spec {
         "video" => s(680.0, 640.0, true, true, "Download Video"),
         "complete" => s(500.0, 300.0, true, false, "Download Complete"),
         "details" => Spec {
-            min_size: Some((640.0, 480.0)),
+            min_size: Some((640.0, 300.0)),
             ..s(760.0, 600.0, false, true, "Download Details")
         },
         // The auto-opened progress popup: header + connections only, no speed chart/stats —
         // matches IDM's simpler always-on progress dialog, so it's shorter than "details".
         "progress" => Spec {
-            min_size: Some((640.0, 340.0)),
+            min_size: Some((640.0, 260.0)),
             ..s(700.0, 420.0, false, true, "Downloading")
         },
         "torrent" => s(680.0, 600.0, true, true, "Add Torrent"),
@@ -52,7 +52,7 @@ fn spec(kind: &str) -> Spec {
             min_size: Some((600.0, 520.0)),
             ..s(760.0, 680.0, false, true, "Download Model")
         },
-        "addurl" => s(600.0, 300.0, true, false, "Add URL"),
+        "addurl" => s(600.0, 340.0, true, false, "Add URL"),
         "mini" => s(360.0, 220.0, true, false, "ZeluxDL Mini"),
         "dropzone" => s(112.0, 112.0, true, false, "ZeluxDL Drop Zone"),
         _ => s(720.0, 560.0, false, true, "ZeluxDL"),
@@ -115,6 +115,10 @@ pub fn open(app: &AppHandle, kind: &str, id: Option<&str>) -> tauri::Result<Webv
         builder.center()
     };
     let window = builder.build()?;
+    let zoom = app.state::<Core>().settings().appearance.zoom;
+    if zoom.is_finite() && (zoom - 1.0).abs() > f64::EPSILON {
+        let _ = window.set_zoom(zoom.clamp(0.8, 2.0));
+    }
     if matches!(kind, "mini" | "dropzone") {
         place_bottom_right(&window, kind == "dropzone");
         if SHOW_ON_CREATE {
@@ -271,6 +275,7 @@ fn create_main(app: &AppHandle) {
             Ok(window) => {
                 tracing::info!("opened the main window again");
                 crate::apply_window_material(&window, &app.state::<Core>().settings());
+                crate::apply_window_zoom(&window, &app.state::<Core>().settings());
                 // macOS and Linux show it now (see `SHOW_ON_CREATE`).
                 if SHOW_ON_CREATE {
                     let _ = window.show();

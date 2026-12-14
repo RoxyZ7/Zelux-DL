@@ -631,6 +631,55 @@ async fn file_route(
     );
     let last_modified = http_date(1_700_000_000 + version * 3600);
 
+    if let Some(ce) = &opts.content_encoding {
+        use flate2::Compression;
+        use flate2::write::{GzEncoder, ZlibEncoder};
+        use std::io::Write as _;
+
+        let mut plain = vec![0u8; size as usize];
+        content::fill(seed, 0, &mut plain);
+        let (header_val, encoded) = match ce.as_str() {
+            "gzip" => {
+                let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(&plain).expect("gzip");
+                ("gzip", enc.finish().expect("gzip finish"))
+            }
+            "deflate" => {
+                let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(&plain).expect("zlib");
+                ("deflate", enc.finish().expect("zlib finish"))
+            }
+            "corrupt_gzip" => {
+                let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(&plain).expect("gzip");
+                let mut b = enc.finish().expect("gzip finish");
+                b.truncate(b.len() / 2);
+                ("gzip", b)
+            }
+            _ => ("identity", plain),
+        };
+        let encoded_len = encoded.len() as u64;
+        conn.bytes.fetch_add(encoded_len, Ordering::Relaxed);
+        let body = if req.method() == Method::HEAD {
+            empty()
+        } else {
+            full(Bytes::from(encoded))
+        };
+        let mut r = Response::new(body);
+        let h2 = r.headers_mut();
+        if !opts.chunked {
+            h2.insert(header::CONTENT_LENGTH, HeaderValue::from(encoded_len));
+        }
+        h2.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static(header_val),
+        );
+        if let Ok(v) = HeaderValue::from_str(&opts.content_type) {
+            h2.insert(header::CONTENT_TYPE, v);
+        }
+        return r;
+    }
+
     let mut range = None;
     if opts.ranges
         && let Some(h) = req

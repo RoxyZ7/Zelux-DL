@@ -165,7 +165,7 @@ function demoParam(name: string): string | null {
 
 const settings: Settings = {
   general: { launchAtStartup: true, startMinimized: false, closeToTray: true, showCaptureDialog: true, showProgressWindow: false, showCompletionDialog: true, notifications: true, confirmDelete: true, useTrash: true, checkUpdates: true, language: "", removeDeletedFiles: false },
-  appearance: { theme: (demoParam("theme") as "dark" | "light" | null) ?? "system", accent: "prism", density: demoParam("density") === "compact" ? "compact" : "comfortable", motion: "system", reduceTransparency: false, windowMaterial: false, visibleColumns: ["name", "size", "status", "progress", "speed", "eta", "added"], compactView: demoParam("compact") === "1", progressStyle: "rainbow" },
+  appearance: { theme: (demoParam("theme") as "dark" | "light" | null) ?? "system", accent: "prism", density: demoParam("density") === "compact" ? "compact" : "comfortable", motion: "system", reduceTransparency: false, windowMaterial: false, visibleColumns: ["name", "size", "status", "progress", "speed", "eta", "added"], columnOrder: ["name", "size", "status", "progress", "speed", "eta", "lastTry", "added", "saveDir", "category", "description"], compactView: demoParam("compact") === "1", progressStyle: "rainbow", zoom: 1.0 },
   downloads: { defaultDir: "C:\\Users\\you\\Downloads", useCategoryFolders: true, defaultConnections: 8, maxConnections: 32, conflict: "ask", maxRetries: 20, speedLimit: 5 * MB, speedLimiterEnabled: false, verifyChecksums: true, autoStart: true, turboMode: true },
   connection: { userAgent: "", connectTimeoutSecs: 15, readTimeoutSecs: 30, httpVersion: "http1", maxConnectionsPerHost: 0 },
   proxy: { mode: "system", address: "", username: "", password: "", bypass: [] },
@@ -174,8 +174,9 @@ const settings: Settings = {
   clipboard: { monitor: true, ask: true },
   grabber: { defaultDepth: 2, maxPages: 2000, concurrentRequests: 6, respectRobots: true },
   antivirus: { enabled: false, kind: "auto", command: "", args: "", extensions: [] },
-  video: { ytdlpPath: "", ffmpegPath: "", autoUpdate: true, preferredHeight: 1080, container: "mp4", audioFormat: "m4a", youtubeMixLimit: 200, concurrentDownloads: 3, embedSubtitles: false, subtitleLangs: "en.*", embedThumbnail: true, embedMetadata: true, embedChapters: true, sponsorblock: "off", accelerate: true, cookiesFromBrowser: "", fileTemplate: "%(title)s [%(id)s].%(ext)s", numberPlaylistVideos: false },
+  video: { ytdlpPath: "", ffmpegPath: "", autoUpdate: true, preferredHeight: 1080, container: "mp4", audioFormat: "m4a", youtubeMixLimit: 200, concurrentDownloads: 3, embedSubtitles: false, autoSubtitles: false, subtitleLangs: "en.*", embedThumbnail: true, embedMetadata: true, embedChapters: true, sponsorblock: "off", accelerate: true, cookiesFromBrowser: "", fileTemplate: "%(title)s [%(id)s].%(ext)s", numberPlaylistVideos: false },
   huggingFace: { endpoint: "", token: "", folder: "" },
+  mcp: { enabled: false },
   shortcuts: {},
   // The demo bootstrap version: "What's new" opens with ?sheet=whatsnew, or by itself with ?lastseen=1.0.9 (an update).
   lastSeenVersion: (typeof location === "undefined" ? null : new URLSearchParams(location.search).get("lastseen")) ?? "1.1.7",
@@ -268,6 +269,7 @@ let itemSeq = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const captures: Record<string, CaptureInfo> = {};
 const batches: Record<string, BatchInfo> = {};
+const videos: Record<string, VideoCapture> = {};
 
 function newItem(fileName: string, url: string, size: number | null, category: string, extra: Partial<DownloadItem> = {}): DownloadItem {
   const id = `new${++itemSeq}`;
@@ -507,8 +509,28 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     return d.urls.length;
   },
   cancel_batch: () => undefined,
-  get_video: () => demoVideo,
-  open_video_url: ({ url }) => ({ ...demoVideo, pageUrl: String(url) }),
+  get_video: ({ id }) => videos[String(id)] ?? demoVideo,
+  open_video_url: ({ url }) => {
+    const v: VideoCapture = { ...demoVideo, id: `vid${++captureSeq}`, pageUrl: String(url) };
+    videos[v.id] = v;
+    emit({ type: "videoRequested", payload: v });
+    return v;
+  },
+  open_video_urls: ({ urls, duplicatesRemoved }) => {
+    const list = Array.isArray(urls) ? urls.map(String).filter(Boolean) : [];
+    const v: VideoCapture = {
+      id: `vid${++captureSeq}`,
+      pageUrl: "zelux://youtube-list",
+      title: null,
+      streams: [],
+      preselected: null,
+      urls: list,
+      duplicatesRemoved: typeof duplicatesRemoved === "number" && duplicatesRemoved > 0 ? duplicatesRemoved : undefined,
+    };
+    videos[v.id] = v;
+    emit({ type: "videoRequested", payload: v });
+    return v;
+  },
   confirm_video: ({ decision }) => {
     const d = decision as {
       title?: string;
@@ -533,7 +555,7 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     );
     return list.length;
   },
-  cancel_video: () => undefined,
+  cancel_video: ({ id }) => void delete videos[String(id)],
   add_stream: ({ args }) => {
     const a = args as { stream: { url: string; kind: string; size?: number }; title?: string };
     return newItem(`${a.title ?? "stream"}.mp4`, a.stream.url, a.stream.size ?? null, "video", { kind: a.stream.kind === "dash" ? "dash" : "hls" });
@@ -621,10 +643,13 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
   redownload: ({ id }) => {
     const it = items[String(id)];
     if (it) {
-      Object.assign(it, { downloaded: 0, status: "downloading", error: null });
+      Object.assign(it, { downloaded: 0, status: "downloading", error: null, fileMissing: false });
       emit({ type: "itemUpdated", payload: { ...it } });
     }
   },
+  refresh_missing_files: () => Object.values(items).filter((i) => i.status === "completed" && !i.trashed && i.fileMissing).length,
+  start_drag: () => ({ started: false, missingIds: [] }),
+  set_zoom: () => undefined,
   remove_completed: () => removeWhere((i) => i.status === "completed" && !i.trashed),
   empty_trash: () => removeWhere((i) => i.trashed),
   assign_to_queue: ({ ids, queueId }) => {
@@ -722,7 +747,16 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
   next_schedule_runs: () => [["night", "2026-10-15 02:00"]],
   probe_video: async ({ url }) => {
     await sleep(900);
-    if (String(url).includes("list=")) {
+    const raw = String(url);
+    const parsed = (() => {
+      try {
+        return new URL(raw);
+      } catch {
+        return null;
+      }
+    })();
+    const hasVideoId = Boolean(parsed?.searchParams.get("v")) || parsed?.hostname === "youtu.be";
+    if (raw.includes("list=") && !hasVideoId) {
       return {
         kind: "playlist",
         id: "PLdemo",
@@ -780,7 +814,8 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     deno: { tool: "deno", source: "managed", version: "2.9.7", path: "…\tools\deno.exe" },
   }),
   integration_status: () => ({
-    hostPath: "C:\\Program Files\\Prism\\prism-native-host.exe",
+    hostPath: "C:\\Program Files\\ZeluxDL\\zeluxdl-native-host.exe",
+    hostExists: true,
     extensionConnected: mockExtSeen > 0,
     extensionVersion: mockExtSeen > 0 ? (demoParam("oldext") ? "1.0.0" : "1.1.7") : null,
     extensionInstallType: mockExtSeen > 0 ? (demoParam("exttype") ?? (mockExtFromStore ? "normal" : "development")) : null,
@@ -822,7 +857,61 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   start_queue: ({ id }) => setQueue(id as string, true),
   stop_queue: ({ id }) => setQueue(id as string, false),
+  get_statistics: () => getMockStatistics(),
+  clear_statistics: () => {
+    mockStatsCleared = true;
+  },
 };
+
+let mockStatsCleared = false;
+
+function getMockStatistics() {
+  const today = new Date();
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  const daily = Array.from({ length: 30 }, (_, idx) => {
+    const d = new Date(today);
+    d.setDate(today.getDate() - (29 - idx));
+    const active = !mockStatsCleared && idx % 3 === 0;
+    return {
+      date: fmt(d),
+      files: active ? ((idx % 5) + 1) : 0,
+      bytes: active ? ((idx % 4) + 1) * 420 * MB : 0,
+    };
+  });
+  if (mockStatsCleared) {
+    return {
+      today: { files: 0, bytes: 0 },
+      last7Days: { files: 0, bytes: 0 },
+      last30Days: { files: 0, bytes: 0 },
+      allTime: { files: 0, bytes: 0 },
+      daily,
+      topSites: [],
+      topCategories: [],
+    };
+  }
+  const sum = (list: typeof daily) =>
+    list.reduce((acc, d) => ({ files: acc.files + d.files, bytes: acc.bytes + d.bytes }), { files: 0, bytes: 0 });
+  const last30Days = sum(daily);
+  const last7Days = sum(daily.slice(-7));
+  const last = daily[daily.length - 1];
+  return {
+    today: { files: last.files, bytes: last.bytes },
+    last7Days,
+    last30Days,
+    allTime: { files: last30Days.files + 42, bytes: last30Days.bytes + 128 * GB },
+    daily,
+    topSites: [
+      { host: "github.com", files: 18, bytes: 48 * GB },
+      { host: "huggingface.co", files: 11, bytes: 31 * GB },
+      { host: "youtube.com", files: 24, bytes: 22 * GB },
+    ],
+    topCategories: [
+      { category: "video", files: 24, bytes: 52 * GB },
+      { category: "programs", files: 18, bytes: 28 * GB },
+      { category: "compressed", files: 12, bytes: 18 * GB },
+    ],
+  };
+}
 
 function setQueue(id: string, running: boolean) {
   const q = queues.find((x) => x.id === id);

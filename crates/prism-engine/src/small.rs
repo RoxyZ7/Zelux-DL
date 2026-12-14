@@ -4,6 +4,7 @@
 use url::Url;
 
 use crate::config::EngineConfig;
+use crate::encoding::{self, Coding};
 use crate::error::EngineError;
 use crate::http::base_headers;
 use crate::http::client::{ClientSpec, base_tls_config, build_client};
@@ -121,6 +122,13 @@ pub async fn fetch_small(
             break;
         }
         bytes.extend_from_slice(&chunk);
+    }
+    let coding = Coding::from_headers(&headers);
+    if ok
+        && coding != Coding::Identity
+        && !encoding::keep_compressed(std::path::Path::new(final_url.path()))
+    {
+        bytes = encoding::decode_bytes(&bytes, coding, max)?;
     }
     Ok(SmallResponse {
         status,

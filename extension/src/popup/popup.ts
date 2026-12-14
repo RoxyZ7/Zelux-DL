@@ -1,9 +1,10 @@
 import { api, sendInternal } from '../shared/api';
 import { icons, prismMark } from '../shared/icons';
-import { type MediaItem, humanSize } from '../shared/media';
+import { type MediaGroup, type MediaItem, groupMedia, humanSize, mediaLabel } from '../shared/media';
 import type { ActionResult, ConnectionInfo, PopupState, PostMediaResult, VideoOption, VideoOptionsResult } from '../shared/messages';
 import type { BatchKind } from '../shared/protocol';
 import type { PostMediaEntry } from '../shared/protocol';
+import { isSplitArchivePart } from '../shared/rules';
 import { isSinglePostMediaUrl, isSocialMediaUrl } from '../shared/social-post';
 
 const app = document.getElementById('app')!;
@@ -18,6 +19,8 @@ let postUseSession = false;
 let videoOptions: VideoOption[] = [];
 let videoLoading = false;
 let videoError = '';
+let spaRefreshing = false;
+const selectedQuality = new Map<string, string>();
 
 let pastedUrl = '';
 
@@ -87,9 +90,41 @@ function mediaMeta(m: MediaItem): string {
   return [kind, m.quality, humanSize(m.size)].filter(Boolean).join(' · ');
 }
 
+function renderMediaGroup(g: MediaGroup): string {
+  const pickedKey = selectedQuality.get(g.id);
+  const current = (pickedKey ? g.items.find((x) => x.key === pickedKey) : undefined) ?? g.items[0]!;
+  const isPart = isSplitArchivePart(current.name) || isSplitArchivePart(current.url);
+  if (g.items.length === 1) {
+    return `<div class="media" data-key="${esc(current.key)}">
+      <span class="kind">${kindIcon(current)}</span>
+      <span class="tx">
+        <span class="name" title="${esc(current.url)}">${esc(current.name)}</span>
+        <span class="meta">${isPart ? '<span class="part-badge">PART</span>' : ''}${esc(mediaMeta(current))}</span>
+      </span>
+      <button class="btn" data-act="media" data-key="${esc(current.key)}">${icons.download(14)}ดาวน์โหลด</button>
+    </div>`;
+  }
+  return `<div class="media" data-group="${esc(g.id)}">
+    <span class="kind">${kindIcon(current)}</span>
+    <span class="tx">
+      <span class="name" title="${esc(current.url)}">${esc(g.title)}</span>
+      <select class="quality-select" data-group="${esc(g.id)}" aria-label="เลือกความชัด">
+        ${g.items
+          .map(
+            (item) =>
+              `<option value="${esc(item.key)}" ${item.key === current.key ? 'selected' : ''}>${esc(mediaLabel(item))}</option>`,
+          )
+          .join('')}
+      </select>
+    </span>
+    <button class="btn" data-act="media" data-key="${esc(current.key)}">${icons.download(14)}ดาวน์โหลด</button>
+  </div>`;
+}
+
 function render(): void {
   if (!state) return;
   const { connection, media, state: st } = state;
+  const groups = groupMedia(media);
   const postUrl = isSinglePostMediaUrl(state.tabUrl ?? '');
   const socialPage = isSocialMediaUrl(state.tabUrl ?? '');
   const youtube = youtubeVideoPage(state.tabUrl ?? '');
@@ -131,18 +166,15 @@ function render(): void {
       <p class="muted">YouTube แบ่งวิดีโอเป็นสตรีม จึงไม่แสดงในรายการสื่อทั่วไป</p>
       ${videoOptions.length ? `<div class="list">${videoOptions.map((o) => `<div class="media"><span class="kind">${icons.film(16)}</span><span class="tx"><span class="name">${esc(o.label)}</span><span class="meta">${esc(o.detail ?? '')}</span></span><button class="btn" data-act="youtubeDownload" data-option="${esc(o.id)}">${icons.download(14)}ดาวน์โหลด</button></div>`).join('')}</div>` : `<button class="btn primary" data-act="youtubeProbe" ${videoLoading ? 'disabled' : ''}>${icons.film(16)}${videoLoading ? 'กำลังอ่านคุณภาพ…' : 'แสดงคุณภาพวิดีโอ'}</button>${videoError ? `<p class="post-error">${esc(videoError)}</p>` : ''}`}
     </section>` : `<section class="section glass">
-      <h2>สื่อในหน้านี้ <span class="count" id="media-count">${media.length}</span></h2>
+      <h2>
+        <span>สื่อในหน้านี้ <span class="count" id="media-count">${groups.length}</span></span>
+        <span class="spacer"></span>
+        ${spaRefreshing ? '<span class="spa-pill" aria-live="polite">กำลังอัปเดตสื่อในหน้าใหม่…</span>' : ''}
+        ${groups.length ? '<button type="button" class="btn ghost clear-btn" data-act="clearMedia">ล้าง</button>' : ''}
+      </h2>
       <div class="list" id="media">${
-        media.length
-          ? media
-              .map(
-                (m) => `<div class="media" data-key="${esc(m.key)}">
-                  <span class="kind">${kindIcon(m)}</span>
-                  <span class="tx"><span class="name" title="${esc(m.url)}">${esc(m.name)}</span><span class="meta">${esc(mediaMeta(m))}</span></span>
-                  <button class="btn" data-act="media" data-key="${esc(m.key)}">${icons.download(14)}ดาวน์โหลด</button>
-                </div>`,
-              )
-              .join('')
+        groups.length
+          ? groups.map(renderMediaGroup).join('')
           : `<div class="empty"><b>ยังไม่พบสื่อในหน้านี้</b>เล่นวิดีโอหรือเสียงในหน้านี้เพื่อแสดงที่นี่</div>`
       }</div>
     </section>`}
@@ -200,6 +232,11 @@ async function act(el: HTMLElement): Promise<void> {
       case 'media':
         r = await sendInternal<ActionResult>({ kind: 'downloadMedia', tabId, key: el.dataset.key! });
         if (r?.ok) toast('ส่งไปยัง ZeluxDL แล้ว');
+        break;
+      case 'clearMedia':
+        selectedQuality.clear();
+        r = await sendInternal<ActionResult>({ kind: 'clearMedia', tabId });
+        if (r?.ok) await load();
         break;
       case 'collect':
         r = await sendInternal<ActionResult>({ kind: 'collect', tabId, mode: el.dataset.mode as BatchKind });
@@ -304,11 +341,34 @@ app.addEventListener('click', (e) => {
   if (el) void act(el);
 });
 app.addEventListener('change', async (e) => {
-  const t = e.target as HTMLInputElement;
-  if (t.id === 'capture') {
+  const t = e.target as HTMLElement;
+  if (t instanceof HTMLInputElement && t.id === 'capture') {
     await sendInternal({ kind: 'setPaused', paused: !t.checked });
     await load();
+    return;
   }
+  if (t instanceof HTMLSelectElement && t.classList.contains('quality-select')) {
+    const groupId = t.dataset.group;
+    if (groupId) selectedQuality.set(groupId, t.value);
+    const btn = t.closest('.media')?.querySelector<HTMLButtonElement>('button[data-act="media"]');
+    if (btn) btn.dataset.key = t.value;
+  }
+});
+
+api.tabs.onUpdated?.addListener((updatedId, info) => {
+  if (updatedId !== tabId || !info.url) return;
+  postEntries = [];
+  postSelected = new Set();
+  postError = '';
+  videoOptions = [];
+  videoError = '';
+  selectedQuality.clear();
+  spaRefreshing = true;
+  render();
+  void load().finally(() => {
+    spaRefreshing = false;
+    render();
+  });
 });
 
 (async () => {

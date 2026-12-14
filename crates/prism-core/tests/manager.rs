@@ -1077,6 +1077,19 @@ async fn downloads_whose_files_were_deleted_leave_the_list_when_asked() {
     std::fs::remove_file(&paths[0]).unwrap();
     std::fs::remove_dir_all(&drive).unwrap();
 
+    // Soft file-missing tracking keeps the item with Completed status until restored or removed.
+    assert_eq!(core.refresh_missing_files().await, 1);
+    let missing_item = core.item(&items[0].id).unwrap();
+    assert_eq!(missing_item.status, Status::Completed);
+    assert!(missing_item.file_missing);
+    assert!(!core.item(&items[1].id).unwrap().file_missing);
+    assert!(!core.item(&items[2].id).unwrap().file_missing);
+
+    std::fs::write(&paths[0], b"restored").unwrap();
+    assert_eq!(core.refresh_missing_files().await, 0);
+    assert!(!core.item(&items[0].id).unwrap().file_missing);
+    std::fs::remove_file(&paths[0]).unwrap();
+
     assert_eq!(core.remove_deleted_files().await, 0, "off by default");
     assert_eq!(core.bootstrap().items.len(), 3);
 
@@ -1585,5 +1598,85 @@ async fn a_hugging_face_model_downloads_into_its_queue() {
         _ => None,
     })
     .await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn open_video_urls_strips_playlist_params_on_single_clips_and_skips_playlist_subfolder() {
+    use prism_core::manager::{VideoDecision, VideoEntry};
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = core_in(dir.path()).await;
+    let mut rx = core.subscribe();
+
+    assert!(core.open_video_urls(vec![], None).is_err());
+
+    let cap = core
+        .open_video_urls(
+            vec![
+                "https://www.youtube.com/watch?v=abc123&list=PLxyz&index=2&t=15".into(),
+                "https://youtu.be/def456?list=RDdef456&start_radio=1".into(),
+                "https://www.youtube.com/playlist?list=PLpure".into(),
+            ],
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(cap.page_url, "zelux://youtube-list");
+    assert_eq!(cap.duplicates_removed, Some(1));
+    assert_eq!(
+        cap.urls,
+        vec![
+            "https://www.youtube.com/watch?v=abc123&t=15",
+            "https://youtu.be/def456",
+            "https://www.youtube.com/playlist?list=PLpure",
+        ]
+    );
+    assert_eq!(core.pending_video(&cap.id).as_ref(), Some(&cap));
+    wait_event(&mut rx, 5, |ev| match ev {
+        CoreEvent::VideoRequested(v) if v.id == cap.id => Some(()),
+        _ => None,
+    })
+    .await;
+
+    let added = core
+        .confirm_video(VideoDecision {
+            capture_id: cap.id.clone(),
+            page_url: cap.page_url.clone(),
+            choice: serde_json::json!({ "id": "v1080", "kind": "video", "label": "1080p", "container": "mp4" }),
+            options: serde_json::json!({ "container": "mp4" }),
+            entries: vec![
+                VideoEntry {
+                    url: "https://www.youtube.com/watch?v=abc123&list=PLxyz".into(),
+                    title: Some("Clip One".into()),
+                    index: Some(1),
+                },
+                VideoEntry {
+                    url: "https://youtu.be/def456".into(),
+                    title: None,
+                    index: Some(2),
+                },
+            ],
+            mode: StartMode::Later,
+            one_at_a_time: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(added.len(), 2);
+    assert!(core.pending_video(&cap.id).is_none());
+    assert_eq!(added[0].url, "https://www.youtube.com/watch?v=abc123");
+    assert_eq!(
+        added[0]
+            .request
+            .as_ref()
+            .and_then(|r| r.get("pageUrl"))
+            .and_then(|v| v.as_str()),
+        Some("https://www.youtube.com/watch?v=abc123")
+    );
+    // Must save directly to the download dir without creating a `[PL-...]` playlist subfolder.
+    assert_eq!(added[0].save_dir, dir.path().join("dl"));
+    assert_eq!(added[1].save_dir, dir.path().join("dl"));
+    assert_eq!(added[0].queue_id.as_deref(), Some("one-at-a-time"));
+    assert_eq!(added[1].queue_id.as_deref(), Some("one-at-a-time"));
+
     core.shutdown().await;
 }

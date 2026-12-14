@@ -22,6 +22,8 @@
 [data-theme="light"] .card { background: #fff; box-shadow: 0 1px 2px rgb(16 20 40 / 0.05), inset 0 0 0 1px rgb(16 20 40 / 0.07); }
 .srow { display: flex; align-items: center; gap: 16px; min-height: 54px; padding: 9px 16px; }
 .srow--start { align-items: flex-start; }
+.srow--disabled { opacity: 0.48; }
+.srow--disabled .switch { cursor: not-allowed; }
 .srow + .srow { border-top: 1px solid var(--divider); }
 .srow__txt { flex: 1; min-width: 0; }
 .srow__t1 { font-size: 13px; font-weight: 500; }

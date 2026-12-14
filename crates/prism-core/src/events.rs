@@ -80,6 +80,10 @@ pub struct VideoCapture {
     /// Temporary browser context for a post picker; never persisted.
     pub cookies: Option<String>,
     pub user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicates_removed: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

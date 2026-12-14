@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
 
+use crate::encoding::Coding;
 use crate::error::EngineError;
 use crate::limiter::RateLimiter;
 use crate::media::MediaProgress;
@@ -45,6 +46,7 @@ pub(crate) struct JobMeta {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub resumable: bool,
+    pub coding: Coding,
     pub speed: u64,
     pub eta: Option<Duration>,
     pub active: u32,
@@ -107,6 +109,7 @@ impl JobShared {
                 etag: None,
                 last_modified: None,
                 resumable: false,
+                coding: Coding::Identity,
                 speed: 0,
                 eta: None,
                 active: 0,

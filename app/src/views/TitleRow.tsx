@@ -5,7 +5,7 @@ import { openMenuAt } from "../components/MenuHost";
 import { Icon } from "../design/icons";
 import { patchSettings } from "../lib/actions";
 import { api } from "../lib/api";
-import { COLUMNS, toggleColumn, type ColumnKey } from "../lib/columns";
+import { COLUMNS, normalizeColumnOrder, toggleColumn, type ColumnKey } from "../lib/columns";
 import { formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
 import { isActive, useApp } from "../lib/store";
@@ -36,23 +36,36 @@ export function TitleRow() {
       if (view.kind === "status") return view.id === "finished" ? i.status === "completed" : view.id === "unfinished" ? i.status !== "completed" : true;
       return true;
     });
-    const f = (k: StatusFilter) => scoped.filter((i) => matchesFilter(st.progress[i.id]?.status ?? i.status, k)).length;
+    const f = (k: StatusFilter) => scoped.filter((i) => matchesFilter(st.progress[i.id]?.status ?? i.status, k, i.fileMissing)).length;
     return {
       total: scoped.length,
       active: scoped.filter((i) => isActive(i.status)).length,
       bytes: scoped.reduce((sum, i) => sum + (i.size ?? 0), 0),
-      byFilter: { all: scoped.length, active: f("active"), queued: f("queued"), completed: f("completed"), failed: f("failed") },
+      byFilter: {
+        all: scoped.length,
+        active: f("active"),
+        queued: f("queued"),
+        completed: f("completed"),
+        failed: f("failed"),
+        missing: f("missing"),
+      },
     };
   }, [items, view, duplicateIds]);
 
   const queue = view.kind === "queue" ? queues.find((q) => q.id === view.id) : undefined;
   const columns = () => {
-    const visible = useApp.getState().settings?.appearance.visibleColumns ?? [];
-    return COLUMNS.filter((c) => c.key !== "name").map((c) => ({
-      label: t(c.label),
-      checked: visible.includes(c.key),
-      onSelect: () => void patchSettings({ appearance: { visibleColumns: toggleColumn(visible, c.key as ColumnKey) } }),
-    }));
+    const appearance = useApp.getState().settings?.appearance;
+    const visible = appearance?.visibleColumns ?? [];
+    const order = normalizeColumnOrder(appearance?.columnOrder);
+    const byKey = new Map(COLUMNS.map((c) => [c.key, c]));
+    return order
+      .filter((k) => k !== "name")
+      .map((k) => byKey.get(k)!)
+      .map((c) => ({
+        label: t(c.label),
+        checked: visible.includes(c.key),
+        onSelect: () => void patchSettings({ appearance: { visibleColumns: toggleColumn(visible, c.key as ColumnKey, order) } }),
+      }));
   };
 
   return (
@@ -107,6 +120,9 @@ export function TitleRow() {
           { value: "queued", label: t("Waiting"), count: stats.byFilter.queued },
           { value: "completed", label: t("Completed"), count: stats.byFilter.completed },
           { value: "failed", label: t("Failed"), count: stats.byFilter.failed },
+          ...(stats.byFilter.missing > 0 || filter === "missing"
+            ? [{ value: "missing" as const, label: t("Missing"), count: stats.byFilter.missing }]
+            : []),
         ]}
       />
       <IconButton

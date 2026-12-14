@@ -365,3 +365,64 @@ export function addMedia(list: MediaItem[], item: MediaItem, maxItems = 100): { 
 export function visibleMedia(list: MediaItem[]): MediaItem[] {
   return list.filter((m) => m.kind !== 'segment');
 }
+
+export interface MediaGroup {
+  id: string;
+  title: string;
+  items: MediaItem[];
+}
+
+const QUALITY_SEGMENT_RE = /(?:^|[._\-\/])(?:2160|1440|1080|720|540|480|360|240|144)p?(?=$|[._\-\/])|(?:^|[._\-\/])(?:4k|uhd)(?=$|[._\-\/])/gi;
+
+function stripQualityTokens(s: string): string {
+  return s
+    .replace(QUALITY_SEGMENT_RE, (m) => (m.startsWith('/') ? '/' : ''))
+    .replace(/\/{2,}/g, '/')
+    .replace(/[._\-]{2,}/g, '_')
+    .replace(/^[._\-]+|[._\-]+$/g, '');
+}
+
+/**
+ * Grouping key that collapses multiple quality variants of the same stream into one popup row
+ * while keeping distinct videos on the same page separate.
+ */
+export function mediaGroupKey(m: MediaItem): string {
+  try {
+    const u = new URL(m.url);
+    const normPath = stripQualityTokens(decodeSafe(u.pathname));
+    const kindBucket = m.kind === 'audio' ? 'audio' : 'video';
+    return `${u.origin.toLowerCase()}|${kindBucket}|${normPath.toLowerCase()}`;
+  } catch {
+    return m.key;
+  }
+}
+
+/** Groups duplicate quality variants of the same video, best quality / largest first inside each group. */
+export function groupMedia(list: MediaItem[]): MediaGroup[] {
+  const groups = new Map<string, MediaItem[]>();
+  const order: string[] = [];
+  for (const item of visibleMedia(list)) {
+    const id = mediaGroupKey(item);
+    let bucket = groups.get(id);
+    if (!bucket) {
+      bucket = [];
+      groups.set(id, bucket);
+      order.push(id);
+    }
+    bucket.push(item);
+  }
+  return order.map((id) => {
+    const items = groups
+      .get(id)!
+      .slice()
+      .sort(
+        (a, b) =>
+          qualityHeight(b.quality) - qualityHeight(a.quality) ||
+          (b.size ?? 0) - (a.size ?? 0) ||
+          b.ts - a.ts,
+      );
+    const primary = items[0]!;
+    const title = items.length > 1 ? stripQualityTokens(primary.name) || primary.name : primary.name;
+    return { id, title, items };
+  });
+}

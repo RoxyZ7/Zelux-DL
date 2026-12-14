@@ -23,10 +23,18 @@ pub struct Settings {
     pub antivirus: Antivirus,
     pub video: Video,
     pub hugging_face: HuggingFace,
+    pub mcp: Mcp,
     pub shortcuts: BTreeMap<String, String>,
     pub onboarding_done: bool,
     /// The app version whose "What's new" the user has seen ("" before 1.1.0).
     pub last_seen_version: String,
+}
+
+/// Local AI agent & CLI access via `zeluxdl-native-host` (off by default).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Mcp {
+    pub enabled: bool,
 }
 
 /// Downloading models from Hugging Face (see `crate::huggingface`).
@@ -124,10 +132,13 @@ pub struct Appearance {
     /// Use the OS window material (Mica / vibrancy) behind the window.
     pub window_material: bool,
     pub visible_columns: Vec<String>,
+    pub column_order: Vec<String>,
     /// Just the download list: no sidebar, details pane or tips (like a classic download manager).
     pub compact_view: bool,
     /// Visual style for download progress bars ("rainbow", "neon", "cyber", "clean").
     pub progress_style: String,
+    /// Native WebView zoom scale (`0.8`..=`2.0`, default `1.0`).
+    pub zoom: f64,
 }
 
 impl Default for Appearance {
@@ -145,8 +156,25 @@ impl Default for Appearance {
             .into_iter()
             .map(String::from)
             .collect(),
+            column_order: [
+                "name",
+                "size",
+                "status",
+                "progress",
+                "speed",
+                "eta",
+                "lastTry",
+                "added",
+                "saveDir",
+                "category",
+                "description",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
             compact_view: false,
             progress_style: "rainbow".into(),
+            zoom: 1.0,
         }
     }
 }
@@ -285,12 +313,12 @@ pub struct Capture {
 }
 
 pub const DEFAULT_CAPTURE_EXTENSIONS: &[&str] = &[
-    "3gp", "7z", "aac", "ace", "aif", "aiff", "apk", "appimage", "arj", "asf", "avi", "bin", "bz2",
-    "cab", "deb", "dmg", "exe", "flac", "flv", "gz", "gzip", "img", "iso", "lzh", "m4a", "m4v",
-    "mkv", "mov", "mp3", "mp4", "mpa", "mpe", "mpeg", "mpg", "msi", "msix", "msu", "ogg", "ogv",
-    "opus", "pdf", "pkg", "ppt", "pptx", "qt", "r00", "r01", "ra", "rar", "rm", "rmvb", "rpm",
-    "sea", "sit", "sitx", "tar", "tgz", "tif", "tiff", "torrent", "wav", "webm", "wma", "wmv",
-    "xz", "z", "zip", "zst",
+    "0??", "3gp", "7z", "aac", "ace", "aif", "aiff", "apk", "appimage", "arj", "asf", "avi", "bin",
+    "bz2", "cab", "deb", "dmg", "exe", "flac", "flv", "gz", "gzip", "img", "iso", "lzh", "m4a",
+    "m4v", "mkv", "mov", "mp3", "mp4", "mpa", "mpe", "mpeg", "mpg", "msi", "msix", "msu", "ogg",
+    "ogv", "opus", "pdf", "pkg", "ppt", "pptx", "qt", "r00", "r01", "ra", "rar", "rm", "rmvb",
+    "rpm", "sea", "sit", "sitx", "tar", "tgz", "tif", "tiff", "torrent", "wav", "webm", "wma",
+    "wmv", "xz", "z", "zip", "zst",
 ];
 
 impl Default for Capture {
@@ -434,6 +462,7 @@ pub struct Video {
     pub youtube_mix_limit: u32,
     pub concurrent_downloads: u32,
     pub embed_subtitles: bool,
+    pub auto_subtitles: bool,
     pub subtitle_langs: String,
     pub embed_thumbnail: bool,
     pub embed_metadata: bool,
@@ -460,6 +489,7 @@ impl Default for Video {
             youtube_mix_limit: 200,
             concurrent_downloads: 3,
             embed_subtitles: false,
+            auto_subtitles: false,
             subtitle_langs: "en.*".into(),
             embed_thumbnail: true,
             embed_metadata: true,
@@ -512,6 +542,11 @@ mod tests {
     }
 
     #[test]
+    fn fresh_install_disables_mcp_by_default() {
+        assert!(!Settings::default().mcp.enabled);
+    }
+
+    #[test]
     fn patch_merges_nested_values() {
         let mut s = Settings::default();
         s.apply_patch(&serde_json::json!({"appearance": {"theme": "light"}, "downloads": {"speedLimiterEnabled": true}}))
@@ -519,5 +554,10 @@ mod tests {
         assert_eq!(s.appearance.theme, Theme::Light);
         assert!(s.downloads.speed_limiter_enabled);
         assert_eq!(s.appearance.accent, "prism");
+        assert!((s.appearance.zoom - 1.0).abs() < f64::EPSILON);
+        assert_eq!(
+            s.appearance.column_order.first().map(String::as_str),
+            Some("name")
+        );
     }
 }

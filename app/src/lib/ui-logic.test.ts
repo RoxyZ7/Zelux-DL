@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { gridTemplate, resolveColumns, toggleColumn } from "./columns";
-import { bytesToBase64, categoryForFiles, extractUrls, fileVisual, isTorrentLink, looksLikeUrl, matchesFilter, middleTruncate, progressOf, statusView } from "./present";
+import { gridTemplate, normalizeColumnOrder, reorderColumn, resolveColumns, stepVisibleColumn, toggleColumn } from "./columns";
+import { bytesToBase64, canonicalYouTubeKey, categoryForFiles, dedupeUrls, extractUrls, fileVisual, isTorrentLink, isYouTubeUrl, looksLikeUrl, matchesFilter, middleTruncate, progressOf, sourcePageUrl, statusView } from "./present";
 import { Ring, smoothPath } from "./ring";
 import { hexDecode, hexEncode, parseRoute } from "./route";
 import { clickSelect, moveSelect } from "./selection";
 import { buildTree, nodeState } from "./tree";
 import type { DownloadItem } from "./types";
+import { clampZoom, formatZoom, stepZoom } from "./zoom";
 
 const item = (over: Partial<DownloadItem> = {}): DownloadItem => ({
   id: "a",
@@ -85,6 +86,14 @@ describe("columns", () => {
     const cols = resolveColumns(["name", "size", "speed"]);
     expect(gridTemplate(cols, { size: 40, speed: 120 })).toBe("36px minmax(160px, 1fr) 64px 120px 40px");
   });
+  it("normalizes, reorders and steps columns while keeping name non-hideable", () => {
+    const order = normalizeColumnOrder(["speed", "name", "unknown"]);
+    expect(order.slice(0, 3)).toEqual(["speed", "name", "size"]);
+    expect(resolveColumns(["size", "speed"], order).map((c) => c.key)).toEqual(["speed", "name", "size"]);
+    expect(reorderColumn(order, "size", "speed").slice(0, 3)).toEqual(["size", "speed", "name"]);
+    expect(stepVisibleColumn(order, ["speed", "name", "size"], "speed", 1)?.slice(0, 3)).toEqual(["name", "speed", "size"]);
+    expect(stepVisibleColumn(order, ["speed", "name", "size"], "speed", -1)).toBeNull();
+  });
 });
 
 describe("present", () => {
@@ -99,6 +108,15 @@ describe("present", () => {
     expect(matchesFilter("downloading", "active")).toBe(true);
     expect(matchesFilter("paused", "queued")).toBe(true);
     expect(matchesFilter("completed", "failed")).toBe(false);
+    expect(matchesFilter("completed", "missing", true)).toBe(true);
+    expect(matchesFilter("completed", "missing", false)).toBe(false);
+    expect(matchesFilter("failed", "missing", true)).toBe(false);
+  });
+  it("validates http/https source page urls", () => {
+    expect(sourcePageUrl({ media: { pageUrl: "https://example.com/post" }, referer: null })).toBe("https://example.com/post");
+    expect(sourcePageUrl({ media: null, referer: "http://example.com/list" })).toBe("http://example.com/list");
+    expect(sourcePageUrl({ media: { pageUrl: "javascript:alert(1)" }, referer: null })).toBeNull();
+    expect(sourcePageUrl({ media: null, referer: "file:///C:/secret.txt" })).toBeNull();
   });
   it("file visuals", () => {
     expect(fileVisual(item({ fileName: "movie.MKV" })).icon).toBe("file-video");
@@ -111,6 +129,44 @@ describe("present", () => {
     expect(isTorrentLink("https://x.org/a.torrent?dl=1")).toBe(true);
     expect(isTorrentLink("magnet:?xt=urn:btih:1")).toBe(true);
     expect(extractUrls("# comment\nhttps://a.com/x.zip\r\nnot a url https://a.com/x.zip ftp://h/f")).toEqual(["https://a.com/x.zip", "ftp://h/f"]);
+  });
+  it("detects, canonicalizes, and deduplicates YouTube URLs", () => {
+    expect(isYouTubeUrl("https://www.youtube.com/watch?v=abc123")).toBe(true);
+    expect(isYouTubeUrl("https://m.youtube.com/shorts/xyz987")).toBe(true);
+    expect(isYouTubeUrl("https://music.youtube.com/watch?v=abc123&list=RD1")).toBe(true);
+    expect(isYouTubeUrl("https://youtu.be/abc123?si=foo")).toBe(true);
+    expect(isYouTubeUrl("https://www.youtube-nocookie.com/embed/abc123")).toBe(true);
+    expect(isYouTubeUrl("https://youtube.com.evil.test/watch?v=abc123")).toBe(false);
+    expect(isYouTubeUrl("ftp://youtube.com/watch?v=abc123")).toBe(false);
+    expect(isYouTubeUrl("https://example.com/file.mp4")).toBe(false);
+
+    expect(canonicalYouTubeKey("https://www.youtube.com/watch?v=abc123&t=12")).toBe("yt:abc123");
+    expect(canonicalYouTubeKey("https://youtu.be/abc123?si=xyz")).toBe("yt:abc123");
+    expect(canonicalYouTubeKey("https://www.youtube.com/shorts/abc123?feature=share")).toBe("yt:abc123");
+    expect(canonicalYouTubeKey("https://www.youtube.com/live/abc123")).toBe("yt:abc123");
+    expect(canonicalYouTubeKey("https://www.youtube-nocookie.com/embed/abc123")).toBe("yt:abc123");
+    expect(canonicalYouTubeKey("https://www.youtube.com/playlist?list=PLxyz")).toBe("yt-pl:PLxyz");
+
+    const res = dedupeUrls([
+      "https://www.youtube.com/watch?v=abc123&t=12",
+      "https://youtu.be/abc123?si=xyz",
+      "https://example.com/a.zip",
+      "https://example.com/a.zip",
+      "https://www.youtube.com/shorts/def456",
+    ]);
+    expect(res).toEqual({
+      unique: [
+        "https://www.youtube.com/watch?v=abc123&t=12",
+        "https://example.com/a.zip",
+        "https://www.youtube.com/shorts/def456",
+      ],
+      yt: [
+        "https://www.youtube.com/watch?v=abc123&t=12",
+        "https://www.youtube.com/shorts/def456",
+      ],
+      other: ["https://example.com/a.zip"],
+      duplicatesRemoved: 2,
+    });
   });
   it("base64 and truncation", () => {
     expect(bytesToBase64(new Uint8Array([77, 97, 110]))).toBe("TWFu");
@@ -171,5 +227,18 @@ describe("categoryForFiles (torrent window)", () => {
   it("falls back to Other", () => {
     expect(categoryForFiles([{ path: "readme", size: 5 }], cats)).toBe("other");
     expect(categoryForFiles([], cats)).toBe("other");
+  });
+});
+
+describe("zoom", () => {
+  it("clamps, steps and formats zoom scales", () => {
+    expect(clampZoom(0.5)).toBe(0.8);
+    expect(clampZoom(3.0)).toBe(2.0);
+    expect(clampZoom(Number.NaN)).toBe(1.0);
+    expect(stepZoom(1.0, 1)).toBe(1.1);
+    expect(stepZoom(1.0, -1)).toBe(0.9);
+    expect(stepZoom(2.0, 1)).toBe(2.0);
+    expect(stepZoom(0.8, -1)).toBe(0.8);
+    expect(formatZoom(1.25)).toBe("125%");
   });
 });

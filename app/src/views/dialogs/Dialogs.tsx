@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Checkbox, Field, RateField, Segmented, Select, Stepper, TextArea, TextField } from "../../components/Controls";
 import { Modal } from "../../components/Modal";
 import { FileTile } from "../../components/Visuals";
@@ -7,7 +7,7 @@ import { actions } from "../../lib/actions";
 import { api, type ItemPatch } from "../../lib/api";
 import { formatBytes } from "../../lib/format";
 import { t, tr } from "../../lib/i18n";
-import { categoryIcon, displayName } from "../../lib/present";
+import { categoryIcon, dedupeUrls, displayName, extractUrls } from "../../lib/present";
 import { useApp } from "../../lib/store";
 import type { Category } from "../../lib/types";
 import { attempt, toast, useUi } from "../../lib/ui";
@@ -298,8 +298,16 @@ function BatchDialog({ open, onClose }: { open: boolean; onClose: () => void }) 
       setText("");
     }
   }, [open]);
+  const extracted = useMemo(() => (mode === "text" ? extractUrls(text, false) : []), [mode, text]);
+  const parsed = useMemo(() => dedupeUrls(extracted), [extracted]);
   const go = async () => {
     setBusy(true);
+    if (mode === "text" && parsed.yt.length > 0) {
+      const ok = await actions.openUrls(extracted);
+      setBusy(false);
+      if (ok) onClose();
+      return;
+    }
     const b = await attempt(mode === "pattern" ? api.batchFromPattern(pattern) : api.batchFromText(text), t("Could not build the list"));
     setBusy(false);
     if (b) {
@@ -352,6 +360,13 @@ function BatchDialog({ open, onClose }: { open: boolean; onClose: () => void }) 
       ) : (
         <Field label={t("Addresses")} hint={t("Any text — every http(s), ftp and magnet address found is added.")}>
           <TextArea value={text} onChange={setText} label={t("Addresses")} rows={7} placeholder={t("Paste links, one per line")} />
+          {parsed.yt.length > 0 && (
+            <p className="field__hint text-accent" aria-live="polite">
+              {parsed.other.length === 0
+                ? t("{count} YouTube links will open in Video Downloader.", { count: parsed.yt.length })
+                : t("{yt} YouTube + {other} file links detected", { yt: parsed.yt.length, other: parsed.other.length })}
+            </p>
+          )}
         </Field>
       )}
     </Modal>

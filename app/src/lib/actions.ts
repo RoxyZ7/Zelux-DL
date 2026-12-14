@@ -2,7 +2,8 @@
 
 import { api } from "./api";
 import { t } from "./i18n";
-import { canPause, canResume, isTorrentLink } from "./present";
+import { openUrl } from "./links";
+import { canPause, canResume, dedupeUrls, isTorrentLink, sourcePageUrl } from "./present";
 import { hexEncode } from "./route";
 import { useApp } from "./store";
 import type { Settings } from "./types";
@@ -26,6 +27,13 @@ export const actions = {
     else actions.resume(ids);
   },
   pauseAll: () => void attempt(api.pauseAll(), t("Could not stop downloads")),
+  startAll: () => {
+    const go = Object.values(useApp.getState().items)
+      .filter((i) => !i.trashed && (canResume(i.status) || i.status === "queued"))
+      .sort((a, b) => a.position - b.position || a.addedAt - b.addedAt)
+      .map((i) => i.id);
+    if (go.length) void attempt(api.startItems(go), t("Could not resume"));
+  },
 
   /** Delete honoring settings.general.confirmDelete; items in trash are deleted permanently. */
   requestDelete: (ids: string[], withFiles = false) => {
@@ -59,21 +67,37 @@ export const actions = {
 
   open: (id: string) => void attempt(api.openItem(id), t("Could not open the file")),
   reveal: (id: string) => void attempt(api.revealItem(id), t("Could not open the folder")),
+  openSourcePage: (id: string) => {
+    const it = useApp.getState().items[id];
+    const url = it ? sourcePageUrl(it) : null;
+    if (url) void attempt(openUrl(url));
+  },
   details: (id: string) => void attempt(api.openDetails(id), t("Could not open details")),
   redownload: (id: string) => void attempt(api.redownload(id), t("Could not restart the download")),
   copyLinks: async (ids: string[]) => {
     const urls = items(ids).map((i) => i.url);
     if (await copyText(urls.join("\n"))) toast(urls.length > 1 ? t("{count} links copied", { count: urls.length }) : t("Link copied"), { kind: "success", ms: 2200 });
   },
+  moveToCategory: (ids: string[], category: string) =>
+    void attempt(Promise.all(ids.map((id) => api.updateItem(id, { category }))), t("Could not move to category")),
   moveToQueue: (ids: string[], queueId: string | null) => void attempt(api.assignToQueue(ids, queueId), t("Could not move to queue")),
   moveInQueue: (ids: string[], delta: number) => void attempt(api.moveInQueue(ids, delta), t("Could not reorder")),
 
-  /** Primary activation: open finished files, show details for everything else. */
+  /** Primary activation: open finished files (or warn if missing), show details for everything else. */
   activate: (id: string) => {
     const it = useApp.getState().items[id];
     if (!it) return;
-    if (it.status === "completed") actions.open(id);
-    else actions.details(id);
+    if (it.status === "completed") {
+      if (it.fileMissing) {
+        toast(t("This file is no longer on disk"), {
+          action: { label: t("Redownload"), run: () => actions.redownload(id) },
+        });
+        return;
+      }
+      actions.open(id);
+    } else {
+      actions.details(id);
+    }
   },
 
   addUrl: async (url: string) => {
@@ -82,6 +106,31 @@ export const actions = {
       return true;
     }
     return (await attempt(api.addUrl({ url }), t("Could not add the address"))) !== undefined;
+  },
+  openUrls: async (urls: readonly string[]): Promise<boolean> => {
+    const { unique, yt, other, duplicatesRemoved } = dedupeUrls(urls);
+    if (!unique.length) return false;
+    if (unique.length === 1) return actions.addUrl(unique[0]);
+    if (yt.length > 0 && other.length === 0) {
+      return (await attempt(api.openVideoUrls(yt, duplicatesRemoved), t("Could not add the video"))) !== undefined;
+    }
+    if (yt.length > 0 && other.length > 0) {
+      toast(t("Split {yt} YouTube links and {other} file links", { yt: yt.length, other: other.length }), { ms: 4000 });
+      const ytOk = yt.length === 1
+        ? await actions.addUrl(yt[0])
+        : (await attempt(api.openVideoUrls(yt, duplicatesRemoved), t("Could not add the video"))) !== undefined;
+      let otherOk = true;
+      if (other.length === 1) {
+        otherOk = await actions.addUrl(other[0]);
+      } else {
+        const batch = await attempt(api.batchFromText(other.join("\n")), t("Could not add the links"));
+        otherOk = !!(batch && (await attempt(api.openWindow("batch", batch.id), t("Could not open the link list"))) !== undefined);
+      }
+      return ytOk && otherOk;
+    }
+    const batch = await attempt(api.batchFromText(other.join("\n")), t("Could not add the links"));
+    if (!batch) return false;
+    return (await attempt(api.openWindow("batch", batch.id), t("Could not open the link list"))) !== undefined;
   },
   openAddUrl: () => void attempt(api.openWindow("addurl"), t("Could not open Add URL")),
   toggleLimiter: async () => {

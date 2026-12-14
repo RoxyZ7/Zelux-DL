@@ -14,6 +14,7 @@ use super::{
     HttpCtx, SourceRef, Validators, header_string, parse_content_range, parse_unsatisfied_range,
     retry_after, strong_etag,
 };
+use crate::encoding::Coding;
 use crate::error::EngineError;
 use crate::filename;
 use crate::progress::ProbeInfo;
@@ -58,6 +59,7 @@ pub(crate) enum ProbeMode {
 pub(crate) struct Probe {
     pub info: ProbeInfo,
     pub mode: ProbeMode,
+    pub coding: Coding,
     pub stream: Option<HttpStream>,
 }
 
@@ -292,6 +294,11 @@ impl HttpFetcher {
             }
             match status {
                 206 => {
+                    if Coding::from_headers(&headers) != Coding::Identity {
+                        // Never mix compressed content with byte-range splicing.
+                        use_ranges = false;
+                        continue;
+                    }
                     let cr = header_string(&headers, header::CONTENT_RANGE)
                         .and_then(|v| parse_content_range(&v));
                     match cr {
@@ -309,6 +316,7 @@ impl HttpFetcher {
                             return Ok(Probe {
                                 info,
                                 mode,
+                                coding: Coding::Identity,
                                 stream: Some(HttpStream {
                                     resp,
                                     end: Some(b + 1),
@@ -321,6 +329,7 @@ impl HttpFetcher {
                 }
                 200 => {
                     self.ctx.mark_probed();
+                    let coding = Coding::from_headers(&headers);
                     let encoded = headers
                         .get(header::CONTENT_ENCODING)
                         .and_then(|v| v.to_str().ok())
@@ -338,6 +347,7 @@ impl HttpFetcher {
                     return Ok(Probe {
                         info,
                         mode,
+                        coding,
                         stream: Some(HttpStream { resp, end: size }),
                     });
                 }
@@ -351,6 +361,7 @@ impl HttpFetcher {
                         return Ok(Probe {
                             info,
                             mode: ProbeMode::Empty,
+                            coding: Coding::Identity,
                             stream: None,
                         });
                     }

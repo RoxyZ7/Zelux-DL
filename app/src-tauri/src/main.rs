@@ -72,13 +72,28 @@ fn main() {
                 .map_err(|e| format!("ZeluxDL failed to start: {e:#}"))?;
             app.manage(core.clone());
             tray::create(&handle)?;
+            let notif_handle = handle.clone();
+            if let Err(e) = app.notification().on_action(move |performed| {
+                handle_notification_action(&notif_handle, performed);
+            }) {
+                tracing::warn!("could not register notification click handler: {e}");
+            }
             #[cfg(target_os = "macos")]
             mac_menu(&handle)?;
             spawn_event_forwarder(handle.clone(), core.clone());
 
-            let settings = core.settings();
+            let mut settings = core.settings();
+            if settings.general.launch_at_startup
+                && autostart_disabled_by_windows(&handle)
+                && let Ok(updated) = core.update_settings(
+                    &serde_json::json!({ "general": { "launchAtStartup": false } }),
+                )
+            {
+                settings = updated;
+            }
             if let Some(main) = app.get_webview_window("main") {
                 apply_window_material(&main, &settings);
+                apply_window_zoom(&main, &settings);
                 let show = !background && !settings.general.start_minimized;
                 if show && windows::SHOW_ON_CREATE {
                     // macOS: WKWebView doesn't paint into a hidden window. Linux (#30): a hidden
@@ -165,6 +180,7 @@ fn main() {
             commands::cancel_batch,
             commands::get_video,
             commands::open_video_url,
+            commands::open_video_urls,
             commands::probe_video,
             commands::confirm_video,
             commands::add_post_media,
@@ -234,12 +250,17 @@ fn main() {
             commands::app_run_id,
             commands::set_ui_language,
             commands::remove_deleted_files,
+            commands::refresh_missing_files,
+            commands::start_drag,
+            commands::set_zoom,
             commands::set_autostart,
             commands::quit_app,
             commands::free_space,
             commands::data_dir,
             commands::clipboard_read,
             commands::clipboard_write,
+            commands::get_statistics,
+            commands::clear_statistics,
             updates::check_update,
             updates::install_update,
         ])
@@ -295,22 +316,79 @@ pub async fn quit(app: &AppHandle) {
     app.exit(0);
 }
 
+/// Windows Task Manager disables startup items by writing a non-0x02/0x06 byte into
+/// `HKCU\...\StartupApproved\Run` while leaving the `Run` key intact.
+pub(crate) fn is_startup_approved_disabled(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(|&b| !matches!(b, 0x02 | 0x06))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn autostart_disabled_by_windows(app: &AppHandle) -> bool {
+    let Ok(key) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run")
+    else {
+        return false;
+    };
+    let Ok(val) = key.get_raw_value(&app.package_info().name) else {
+        return false;
+    };
+    is_startup_approved_disabled(&val.bytes)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn autostart_disabled_by_windows(_app: &AppHandle) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn clear_windows_startup_disabled(app: &AppHandle) {
+    if let Ok(key) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+            winreg::enums::KEY_READ | winreg::enums::KEY_WRITE,
+        )
+    {
+        let _ = key.delete_value(&app.package_info().name);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn clear_windows_startup_disabled(_app: &AppHandle) {}
+
+pub(crate) fn effective_autostart_enabled(app: &AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false) && !autostart_disabled_by_windows(app)
+}
+
 /// Apply settings that live in the shell (autostart, window material).
 pub fn apply_shell_settings(app: &AppHandle, settings: &Settings) {
     use tauri_plugin_autostart::ManagerExt;
     let al = app.autolaunch();
     let enabled = al.is_enabled().unwrap_or(false);
-    if settings.general.launch_at_startup != enabled {
-        let _ = if settings.general.launch_at_startup {
-            al.enable()
-        } else {
-            al.disable()
-        };
+    let tm_disabled = autostart_disabled_by_windows(app);
+    if settings.general.launch_at_startup {
+        if !enabled && !tm_disabled {
+            let _ = al.enable();
+        }
+    } else if enabled {
+        let _ = al.disable();
+    }
+    for window in app.webview_windows().values() {
+        apply_window_zoom(window, settings);
     }
     if let Some(main) = app.get_webview_window("main") {
         apply_window_material(&main, settings);
     }
     tray::refresh(app);
+}
+
+pub(crate) fn apply_window_zoom(window: &tauri::WebviewWindow, settings: &Settings) {
+    let zoom = if settings.appearance.zoom.is_finite() {
+        settings.appearance.zoom.clamp(0.8, 2.0)
+    } else {
+        1.0
+    };
+    let _ = window.set_zoom(zoom);
 }
 
 /// Whether the OS puts a material behind the window: Mica on Windows 11, vibrancy on macOS. On
@@ -502,6 +580,75 @@ fn maybe_open_progress_window(
     }
 }
 
+fn is_grouped_download(item: &prism_core::model::DownloadItem) -> bool {
+    item.media
+        .as_ref()
+        .is_some_and(|m| m.download_group.is_some())
+}
+
+fn completed_notification_target(
+    item: &prism_core::model::DownloadItem,
+) -> Option<std::path::PathBuf> {
+    if item.trashed || item.status != prism_core::model::Status::Completed {
+        return None;
+    }
+    if is_grouped_download(item) {
+        return item.save_dir.is_dir().then(|| item.save_dir.clone());
+    }
+    if item.file_name.is_empty()
+        || std::path::Path::new(&item.file_name)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let path = item.path();
+    path.exists().then_some(path)
+}
+
+fn handle_notification_action(
+    app: &AppHandle,
+    performed: &tauri_plugin_notification::ActionPerformed,
+) {
+    if QUITTING.load(Ordering::SeqCst) || performed.action_id() != "tap" {
+        return;
+    }
+    let Some(item_id) = performed
+        .notification()
+        .and_then(|n| n.extra().get("itemId"))
+        .and_then(|v| v.as_str())
+    else {
+        return;
+    };
+    let Some(core) = app.try_state::<Core>() else {
+        return;
+    };
+    let Some(item) = core.item(item_id) else {
+        return;
+    };
+    let grouped = is_grouped_download(&item);
+    let Some(target) = completed_notification_target(&item) else {
+        if !grouped
+            && !item.trashed
+            && item.status == prism_core::model::Status::Completed
+            && !item.file_name.is_empty()
+        {
+            core.set_file_missing(&item.id, true);
+        }
+        return;
+    };
+    if !grouped {
+        core.set_file_missing(&item.id, false);
+    }
+    use tauri_plugin_opener::OpenerExt;
+    if let Err(e) = app
+        .opener()
+        .open_path(target.to_string_lossy(), None::<&str>)
+    {
+        tracing::warn!("could not open completed download from notification: {e}");
+    }
+}
+
 fn side_effects(
     app: &AppHandle,
     core: &Core,
@@ -511,12 +658,17 @@ fn side_effects(
     opened_progress: &mut std::collections::HashSet<String>,
 ) {
     let settings = core.settings();
-    let notify = |title: &str, body: &str| {
+    let notify_item = |title: &str, body: &str, item_id: Option<&str>| {
         if settings.general.notifications {
             let title = i18n::tr(title, &[]);
-            let _ = app.notification().builder().title(title).body(body).show();
+            let mut builder = app.notification().builder().title(title).body(body);
+            if let Some(id) = item_id {
+                builder = builder.extra("itemId", id);
+            }
+            let _ = builder.show();
         }
     };
+    let notify = |title: &str, body: &str| notify_item(title, body, None);
     match event {
         CoreEvent::ItemsAdded(items) => {
             for item in items {
@@ -553,10 +705,7 @@ fn side_effects(
             } else if settings.general.show_completion_dialog {
                 let _ = windows::open(app, "complete", Some(&item.id));
             } else {
-                let grouped = item
-                    .media
-                    .as_ref()
-                    .is_some_and(|m| m.download_group.is_some());
+                let grouped = is_grouped_download(item);
                 let name = if grouped {
                     item.save_dir
                         .file_name()
@@ -608,7 +757,7 @@ fn side_effects(
                 } else {
                     name
                 };
-                notify(title, &body);
+                notify_item(title, &body, Some(&item.id));
             }
         }
         CoreEvent::Failed(item) => {
@@ -788,5 +937,61 @@ mod tests {
             )
         };
         assert_eq!(open_targets(&args(&[url])), [path]);
+    }
+
+    #[test]
+    fn startup_approved_flags_respect_task_manager() {
+        assert!(!super::is_startup_approved_disabled(&[]));
+        assert!(!super::is_startup_approved_disabled(&[0x02, 0, 0, 0]));
+        assert!(!super::is_startup_approved_disabled(&[0x06, 0, 0, 0]));
+        assert!(super::is_startup_approved_disabled(&[0x03, 0, 0, 0]));
+        assert!(super::is_startup_approved_disabled(&[0x01, 0, 0, 0]));
+        assert!(super::is_startup_approved_disabled(&[0x07, 0, 0, 0]));
+    }
+
+    #[test]
+    fn completed_notification_target_guards_missing_trashed_and_unsafe_paths() {
+        use prism_core::model::{DownloadItem, MediaInfo, Status};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("sample.zip");
+        std::fs::write(&file_path, b"ok").unwrap();
+
+        let mut item = DownloadItem {
+            id: "1".into(),
+            file_name: "sample.zip".into(),
+            save_dir: dir.path().to_path_buf(),
+            status: Status::Completed,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::completed_notification_target(&item).as_deref(),
+            Some(file_path.as_path())
+        );
+
+        std::fs::remove_file(&file_path).unwrap();
+        assert!(super::completed_notification_target(&item).is_none());
+
+        std::fs::write(&file_path, b"ok").unwrap();
+        item.trashed = true;
+        assert!(super::completed_notification_target(&item).is_none());
+
+        item.trashed = false;
+        item.status = Status::Paused;
+        assert!(super::completed_notification_target(&item).is_none());
+
+        item.status = Status::Completed;
+        item.file_name = "../escape.zip".into();
+        assert!(super::completed_notification_target(&item).is_none());
+
+        item.file_name = "sample.zip".into();
+        item.media = Some(MediaInfo {
+            download_group: Some("g1".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            super::completed_notification_target(&item).as_deref(),
+            Some(dir.path())
+        );
     }
 }

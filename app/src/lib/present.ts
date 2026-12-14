@@ -42,7 +42,11 @@ export function statusView(item: DownloadItem, progress?: Progress | null): Stat
 }
 
 /** Title-row status filter, applied on top of the sidebar view. */
-export function matchesFilter(status: Status, filter: "all" | "active" | "queued" | "completed" | "failed"): boolean {
+export function matchesFilter(
+  status: Status,
+  filter: "all" | "active" | "queued" | "completed" | "failed" | "missing",
+  fileMissing?: boolean,
+): boolean {
   switch (filter) {
     case "all":
       return true;
@@ -54,6 +58,20 @@ export function matchesFilter(status: Status, filter: "all" | "active" | "queued
       return status === "completed";
     case "failed":
       return status === "failed";
+    case "missing":
+      return status === "completed" && !!fileMissing;
+  }
+}
+
+/** Safe HTTP(S) source page URL from `pageUrl` or `referer`. */
+export function sourcePageUrl(item: Pick<DownloadItem, "media" | "referer">): string | null {
+  const raw = (item.media?.pageUrl || item.referer || "").trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : null;
+  } catch {
+    return null;
   }
 }
 
@@ -171,14 +189,97 @@ export function isTorrentLink(url: string): boolean {
 }
 
 /** Extract URLs from dropped/pasted text (uri-list or plain text). */
-export function extractUrls(text: string): string[] {
+export function extractUrls(text: string, dedupe = true): string[] {
   const out: string[] = [];
   for (const raw of text.split(/[\s\r\n]+/)) {
     const s = raw.trim();
     if (!s || s.startsWith("#")) continue;
-    if (looksLikeUrl(s) && !out.includes(s)) out.push(s);
+    if (looksLikeUrl(s) && (!dedupe || !out.includes(s))) out.push(s);
   }
   return out;
+}
+
+export function isYouTubeUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    return (
+      h === "youtu.be" ||
+      h === "youtube.com" ||
+      h.endsWith(".youtube.com") ||
+      h === "youtube-nocookie.com" ||
+      h.endsWith(".youtube-nocookie.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function canonicalYouTubeKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!isYouTubeUrl(trimmed)) return trimmed;
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
+    const parts = u.pathname.split("/").filter(Boolean);
+    if (host === "youtu.be" && parts[0]) return `yt:${parts[0]}`;
+    const v = u.searchParams.get("v")?.trim();
+    if (v) return `yt:${v}`;
+    if (parts.length >= 2 && (parts[0] === "shorts" || parts[0] === "live" || parts[0] === "embed")) {
+      return `yt:${parts[1]}`;
+    }
+    const list = u.searchParams.get("list")?.trim();
+    if (parts[0] === "playlist" && list) return `yt-pl:${list}`;
+    return trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
+export function shortYouTubeLabel(raw: string): string {
+  try {
+    const u = new URL(raw.trim());
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (host === "youtu.be") return `youtu.be${u.pathname}`;
+    const v = u.searchParams.get("v");
+    if (v) return `watch?v=${v}`;
+    const list = u.searchParams.get("list");
+    if (u.pathname === "/playlist" && list) return `playlist?list=${list}`;
+    return `${host}${u.pathname}${u.search}`.slice(0, 60);
+  } catch {
+    return raw;
+  }
+}
+
+export interface DedupeUrlsResult {
+  unique: string[];
+  yt: string[];
+  other: string[];
+  duplicatesRemoved: number;
+}
+
+export function dedupeUrls(urls: readonly string[]): DedupeUrlsResult {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  const yt: string[] = [];
+  const other: string[] = [];
+  let duplicatesRemoved = 0;
+  for (const raw of urls) {
+    const s = raw.trim();
+    if (!s) continue;
+    const isYt = isYouTubeUrl(s);
+    const key = isYt ? canonicalYouTubeKey(s) : s;
+    if (seen.has(key)) {
+      duplicatesRemoved++;
+      continue;
+    }
+    seen.add(key);
+    unique.push(s);
+    if (isYt) yt.push(s);
+    else other.push(s);
+  }
+  return { unique, yt, other, duplicatesRemoved };
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

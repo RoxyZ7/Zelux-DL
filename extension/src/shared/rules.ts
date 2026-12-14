@@ -153,3 +153,9 @@ export function filenameFromContentDisposition(header: string | undefined): stri
 export function isAttachment(header: string | undefined): boolean {
   return !!header && /^\s*attachment/i.test(header);
 }
+
+/** True for split-archive parts such as `.001`, `.002`, `.r00`, `.r01`. */
+export function isSplitArchivePart(nameOrUrl: string | undefined): boolean {
+  const ext = fileExtension(nameOrUrl);
+  return /^0\d{2}$/.test(ext) || /^R[01]\d$/.test(ext);
+}

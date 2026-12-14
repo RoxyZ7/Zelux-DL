@@ -161,6 +161,35 @@ impl From<VideoEntryIn> for VideoEntry {
 /// The queue the video dialog's "One at a time" puts a playlist into.
 pub const ONE_AT_A_TIME_QUEUE: &str = "one-at-a-time";
 
+/// Synthetic pageUrl for user-pasted multi-YouTube link lists (avoids playlist subfolder creation).
+pub const YOUTUBE_LIST_PAGE_URL: &str = "zelux://youtube-list";
+
+/// Strip playlist parameters (`list`, `index`, `start_radio`) from a single YouTube video URL
+/// so probing and downloading resolve only that clip instead of its enclosing playlist.
+pub(crate) fn single_youtube_video_url(raw: &str) -> String {
+    if video_id(raw).is_none() || prism_video::probe::youtube_playlist_id(raw).is_none() {
+        return raw.to_string();
+    }
+    let Ok(mut u) = url::Url::parse(raw) else {
+        return raw.to_string();
+    };
+    let kept: Vec<(String, String)> = u
+        .query_pairs()
+        .filter(|(k, _)| !matches!(k.as_ref(), "list" | "index" | "start_radio"))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if kept.is_empty() {
+        u.set_query(None);
+    } else {
+        let mut qp = u.query_pairs_mut();
+        qp.clear();
+        for (k, v) in kept {
+            qp.append_pair(&k, &v);
+        }
+    }
+    u.into()
+}
+
 fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
@@ -544,6 +573,7 @@ impl Core {
             request,
             resume: None,
             media: n.media.clone(),
+            file_missing: false,
         }
     }
 
@@ -1002,10 +1032,40 @@ impl Core {
             preselected,
             cookies,
             user_agent,
+            urls: Vec::new(),
+            duplicates_removed: None,
         };
         self.0.state.lock().videos.insert(v.id.clone(), v.clone());
         self.emit(CoreEvent::VideoRequested(v.clone()));
         v
+    }
+
+    /// Open the video dialog immediately with a user-supplied list of video URLs (no blocking probe).
+    pub fn open_video_urls(
+        &self,
+        urls: Vec<String>,
+        duplicates_removed: Option<u32>,
+    ) -> Result<VideoCapture> {
+        let cleaned: Vec<String> = urls
+            .into_iter()
+            .map(|u| single_youtube_video_url(u.trim()))
+            .filter(|u| !u.is_empty())
+            .collect();
+        anyhow::ensure!(!cleaned.is_empty(), "No video URLs provided");
+        let v = VideoCapture {
+            id: new_id(),
+            page_url: YOUTUBE_LIST_PAGE_URL.to_string(),
+            title: None,
+            streams: Vec::new(),
+            preselected: None,
+            cookies: None,
+            user_agent: None,
+            urls: cleaned,
+            duplicates_removed: duplicates_removed.filter(|&n| n > 0),
+        };
+        self.0.state.lock().videos.insert(v.id.clone(), v.clone());
+        self.emit(CoreEvent::VideoRequested(v.clone()));
+        Ok(v)
     }
 
     pub fn pending_video(&self, id: &str) -> Option<VideoCapture> {
@@ -1113,13 +1173,19 @@ impl Core {
             .max()
             .map_or(2, |m| m.to_string().len().max(2));
         let mut entries: Vec<NewItem> = if playlist {
+            let custom_list = d.page_url == YOUTUBE_LIST_PAGE_URL;
             d.entries
                 .iter()
                 .map(|e| {
+                    let entry_url = if custom_list {
+                        single_youtube_video_url(&e.url)
+                    } else {
+                        e.url.clone()
+                    };
                     // Each entry by its own title (the playlist's title is not the video's).
                     let mut n = self.video_item(
                         &settings,
-                        e.url.clone(),
+                        entry_url,
                         &d.choice,
                         &d.options,
                         d.context.clone(),
@@ -1481,6 +1547,10 @@ impl Core {
     /// Answer one browser message (protocol v1, see `extension/README.md`). Replies are
     /// immediate: dialogs open asynchronously so a captured browser download never waits.
     async fn handle_message(&self, msg: serde_json::Value) -> serde_json::Value {
+        let ty = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(op) = ty.strip_prefix("mcp.") {
+            return self.handle_mcp_message(op, &msg).await;
+        }
         let now = now_ms();
         let before = self
             .0
@@ -2438,7 +2508,7 @@ pub(crate) fn video_id(page_url: &str) -> Option<String> {
         .trim_start_matches("www.")
         .trim_start_matches("m.");
     match host {
-        "youtube.com" | "music.youtube.com" => u
+        "youtube.com" | "music.youtube.com" | "youtube-nocookie.com" => u
             .query_pairs()
             .find(|(k, _)| k == "v")
             .map(|(_, v)| v.into_owned())

@@ -12,6 +12,7 @@ import { requestById } from './requests';
 const SNIFF_TYPES = ['media', 'xmlhttprequest', 'other', 'object', 'main_frame', 'sub_frame'] as chrome.webRequest.ResourceType[];
 
 const tabs = new Map<number, MediaItem[]>();
+const lastUrls = new Map<number, string>();
 const loaded = new Map<number, Promise<MediaItem[]>>();
 const persistTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const session = (api.storage as typeof api.storage & { session?: chrome.storage.StorageArea }).session;
@@ -51,6 +52,19 @@ function persist(tabId: number): void {
       (list.length ? session.set({ [keyFor(tabId)]: list }) : session.remove(keyFor(tabId))).catch(() => {});
     }, 250),
   );
+}
+
+function stripHash(url: string): string {
+  const idx = url.indexOf('#');
+  return idx >= 0 ? url.slice(0, idx) : url;
+}
+
+function handleNavigation(tabId: number, url: string): void {
+  if (tabId < 0 || !url) return;
+  const normalized = stripHash(url);
+  if (lastUrls.get(tabId) === normalized) return;
+  lastUrls.set(tabId, normalized);
+  clearTab(tabId, url);
 }
 
 export function clearTab(tabId: number, keepUrl?: string): void {
@@ -109,12 +123,19 @@ export function initSniffer(): void {
     ['responseHeaders'],
   );
 
-  // New document in the tab → forget the previous page's media.
+  // New document or SPA route change in the tab → forget the previous page's media.
   api.webNavigation?.onCommitted.addListener((d) => {
-    if (d.frameId === 0) clearTab(d.tabId, d.url);
+    if (d.frameId === 0) handleNavigation(d.tabId, d.url);
+  });
+  api.webNavigation?.onHistoryStateUpdated?.addListener((d) => {
+    if (d.frameId === 0) handleNavigation(d.tabId, d.url);
+  });
+  api.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+    if (changeInfo.url) handleNavigation(tabId, changeInfo.url);
   });
   api.tabs.onRemoved.addListener((tabId) => {
     tabs.delete(tabId);
+    lastUrls.delete(tabId);
     session?.remove(keyFor(tabId)).catch(() => {});
   });
 }

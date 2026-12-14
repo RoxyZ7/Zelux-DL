@@ -3,11 +3,15 @@ mod common;
 use std::path::PathBuf;
 
 use common::video;
+use prism_video::error::redact_proxy_credentials;
 use prism_video::plan::{
     accelerated_blocker, cookie_header_from_ytdlp, format_selector, lang_matches, plan, plan_ytdlp,
     select_subtitles,
 };
-use prism_video::probe::{ToolPaths, context_args, global_args, netscape_cookies, probe_args};
+use prism_video::probe::{
+    ToolPaths, context_args, global_args, global_args_for, netscape_cookies, probe_args,
+    proxy_for_url,
+};
 use prism_video::template::{render_template, sanitize_component};
 use prism_video::{
     AudioFormat, Choice, Container, OutputOptions, Plan, RequestContext, SponsorBlockMode,
@@ -310,6 +314,32 @@ fn probe_and_global_args() {
     assert_eq!(
         global_args(&t2, &VideoOptions::default())[2],
         dir.join("ffmpeg.exe").to_string_lossy()
+    );
+
+    let bypass_opts = VideoOptions {
+        proxy: Some("http://u:p%401@127.0.0.1:8080".into()),
+        proxy_bypass: vec!["*.internal.net".into(), "localhost".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        proxy_for_url(&bypass_opts, "https://cdn.internal.net/v.mp4"),
+        None
+    );
+    assert_eq!(
+        proxy_for_url(&bypass_opts, "https://www.youtube.com/watch?v=1"),
+        Some("http://u:p%401@127.0.0.1:8080")
+    );
+    let g_bypassed = global_args_for(&tools, &bypass_opts, "https://sub.internal.net/video");
+    assert!(!g_bypassed.iter().any(|x| x == "--proxy"));
+    let g_proxied = global_args_for(&tools, &bypass_opts, "https://example.com/video");
+    assert!(
+        g_proxied
+            .windows(2)
+            .any(|w| w == ["--proxy", "http://u:p%401@127.0.0.1:8080"])
+    );
+    assert_eq!(
+        redact_proxy_credentials("ERROR: unable to connect to http://alice:s3cr3t@127.0.0.1:8080"),
+        "ERROR: unable to connect to http://***@127.0.0.1:8080"
     );
 }
 

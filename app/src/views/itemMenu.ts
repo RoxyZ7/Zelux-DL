@@ -2,7 +2,7 @@
 
 import { actions } from "../lib/actions";
 import { t } from "../lib/i18n";
-import { canPause, canResume, displayName } from "../lib/present";
+import { canPause, canResume, displayName, sourcePageUrl } from "../lib/present";
 import { useApp } from "../lib/store";
 import { type MenuEntry, useUi } from "../lib/ui";
 
@@ -23,7 +23,15 @@ export function itemMenu(ids: string[]): MenuEntry[] {
   }
 
   const done = one?.status === "completed";
+  const oneMissing = !!(done && one?.fileMissing);
+  const allMissing = list.every((i) => i.status === "completed" && i.fileMissing);
+  const sourceUrl = one ? sourcePageUrl(one) : null;
   const inQueue = list.some((i) => i.queueId);
+  const categoryEntries: MenuEntry[] = st.categories.map((c) => ({
+    label: displayName(c.name),
+    checked: list.every((i) => i.category === c.id),
+    onSelect: () => actions.moveToCategory(ids, c.id),
+  }));
   const queueEntries: MenuEntry[] = [
     ...st.queues.map((q) => ({
       label: displayName(q.name),
@@ -35,8 +43,9 @@ export function itemMenu(ids: string[]): MenuEntry[] {
   ];
 
   return [
-    { label: t("Open"), icon: "open-file", kbd: "Enter", disabled: !done, onSelect: () => one && actions.open(one.id) },
-    { label: t("Show in folder"), icon: "folder-open", disabled: !one, onSelect: () => one && actions.reveal(one.id) },
+    { label: t("Open"), icon: "open-file", kbd: "Enter", disabled: !done || oneMissing, onSelect: () => one && actions.open(one.id) },
+    { label: t("Show in folder"), icon: "folder-open", disabled: !one || oneMissing, onSelect: () => one && actions.reveal(one.id) },
+    { label: t("Open source page"), icon: "globe", disabled: !sourceUrl, onSelect: () => one && actions.openSourcePage(one.id) },
     { separator: true },
     { label: t("Resume"), icon: "resume", disabled: !list.some((i) => canResume(i.status) || i.status === "queued"), onSelect: () => actions.resume(ids) },
     { label: t("Pause"), icon: "pause", kbd: "Space", disabled: !list.some((i) => canPause(i.status)), onSelect: () => actions.pause(ids) },
@@ -44,6 +53,7 @@ export function itemMenu(ids: string[]): MenuEntry[] {
     { label: t("Refresh download address…"), icon: "refresh-url", disabled: !one || done, onSelect: () => one && ui.openDialog({ kind: "refreshUrl", id: one.id }) },
     { label: t("Speed limit…"), icon: "speed-limiter", onSelect: () => ui.openDialog({ kind: "speedLimit", ids }) },
     { separator: true },
+    { label: t("Move to category"), icon: "folder", submenu: categoryEntries },
     { label: t("Move to queue"), icon: "queue", submenu: queueEntries },
     { label: t("Move up in queue"), icon: "chevron-up", disabled: !inQueue, onSelect: () => actions.moveInQueue(ids, -1) },
     { label: t("Move down in queue"), icon: "chevron-down", disabled: !inQueue, onSelect: () => actions.moveInQueue(ids, 1) },
@@ -52,7 +62,7 @@ export function itemMenu(ids: string[]): MenuEntry[] {
     { label: t("Details"), icon: "activity", disabled: !one, onSelect: () => one && actions.details(one.id) },
     { label: t("Properties…"), icon: "properties", kbd: "F2", disabled: !one, onSelect: () => one && ui.openDialog({ kind: "properties", id: one.id }) },
     { separator: true },
-    { label: t("Delete"), icon: "delete", kbd: "Del", danger: true, onSelect: () => actions.requestDelete(ids) },
+    { label: allMissing ? t("Remove from list") : t("Delete"), icon: "delete", kbd: "Del", danger: true, onSelect: () => actions.requestDelete(ids) },
     { label: t("Delete with files…"), icon: "delete-completed", danger: true, onSelect: () => actions.requestDelete(ids, true) },
   ];
 }

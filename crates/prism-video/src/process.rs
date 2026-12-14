@@ -114,8 +114,34 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_capture_env::<I, S, _, _, _>(
+        tool,
+        program,
+        args,
+        std::iter::empty::<(&str, &str)>(),
+        timeout,
+    )
+    .await
+}
+
+/// Run a short-lived command with extra environment variables and capture its output.
+pub(crate) async fn run_capture_env<I, S, E, K, V>(
+    tool: Tool,
+    program: &Path,
+    args: I,
+    envs: E,
+    timeout: Duration,
+) -> Result<std::process::Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+    E: IntoIterator<Item = (K, V)>,
+    K: AsRef<OsStr>,
+    V: AsRef<OsStr>,
+{
     let mut cmd = command(program);
     cmd.args(args);
+    cmd.envs(envs);
     let mut sp = Spawned::spawn(&mut cmd)?;
     let stdout = sp.child.stdout.take();
     let stderr = sp.child.stderr.take();

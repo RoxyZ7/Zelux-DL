@@ -7,13 +7,14 @@
 //! transactions so a power loss leaves either the old or the new state.
 
 use crate::model::*;
+use crate::statistics::{self, StatRow};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::{Path, PathBuf};
 
 pub type DbResult<T> = Result<T, rusqlite::Error>;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 pub struct Db {
     conn: Mutex<Connection>,
@@ -94,6 +95,66 @@ impl Db {
                     results TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
                 COMMIT;",
             )?;
+        }
+        if version < 2 {
+            conn.execute_batch(
+                "BEGIN;
+                CREATE TABLE IF NOT EXISTS download_stats (
+                    id TEXT PRIMARY KEY,
+                    finished_at INTEGER NOT NULL,
+                    bytes INTEGER NOT NULL,
+                    host TEXT NOT NULL,
+                    category TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS download_stats_finished ON download_stats(finished_at);
+                COMMIT;",
+            )?;
+            let existing: Vec<(String, i64, u64, String, String)> = {
+                let mut stmt = conn.prepare(
+                    "SELECT id, COALESCE(finished_at, added_at), COALESCE(size, downloaded), url, kind, category, media
+                     FROM downloads WHERE status='completed'",
+                )?;
+                let mapped = stmt.query_map([], |r| {
+                    let id: String = r.get(0)?;
+                    let finished_at: i64 = r.get(1)?;
+                    let bytes: i64 = r.get(2)?;
+                    let url: String = r.get(3)?;
+                    let kind = ItemKind::parse(&r.get::<_, String>(4)?);
+                    let category: String = r.get(5)?;
+                    let media: Option<MediaInfo> = opt_json_col(r, 6)?;
+                    Ok((
+                        id,
+                        finished_at,
+                        bytes.max(0) as u64,
+                        url,
+                        kind,
+                        category,
+                        media,
+                    ))
+                })?;
+                mapped
+                    .filter_map(Result::ok)
+                    .filter(|(_, _, _, _, _, _, media)| {
+                        media.as_ref().is_none_or(|m| m.duplicate_of.is_none())
+                    })
+                    .map(|(id, finished_at, bytes, url, kind, category, media)| {
+                        let source = media
+                            .as_ref()
+                            .and_then(|m| m.page_url.as_deref())
+                            .filter(|u| !u.starts_with("zelux://"))
+                            .unwrap_or(&url);
+                        let host = statistics::host_from_url(source, kind);
+                        (id, finished_at, bytes, host, category)
+                    })
+                    .collect()
+            };
+            for (id, finished_at, bytes, host, category) in existing {
+                conn.execute(
+                    "INSERT OR IGNORE INTO download_stats(id, finished_at, bytes, host, category)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id, finished_at, bytes as i64, host, category],
+                )?;
+            }
         }
         conn.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?1)",
@@ -318,6 +379,47 @@ impl Db {
             .execute("DELETE FROM grabber_projects WHERE id=?1", params![id])?;
         Ok(())
     }
+
+    // ----- statistics -----------------------------------------------------------------------
+
+    pub fn record_stat(
+        &self,
+        id: &str,
+        finished_at: i64,
+        bytes: u64,
+        host: &str,
+        category: &str,
+    ) -> DbResult<()> {
+        self.conn.lock().execute(
+            "INSERT INTO download_stats(id, finished_at, bytes, host, category)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET finished_at=excluded.finished_at, bytes=excluded.bytes,
+               host=excluded.host, category=excluded.category",
+            params![id, finished_at, bytes as i64, host, category],
+        )?;
+        Ok(())
+    }
+
+    pub fn stat_rows(&self) -> DbResult<Vec<StatRow>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT finished_at, bytes, host, category FROM download_stats ORDER BY finished_at",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(StatRow {
+                finished_at: r.get(0)?,
+                bytes: r.get::<_, i64>(1)?.max(0) as u64,
+                host: r.get(2)?,
+                category: r.get(3)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn clear_statistics(&self) -> DbResult<()> {
+        self.conn.lock().execute("DELETE FROM download_stats", [])?;
+        Ok(())
+    }
 }
 
 const DOWNLOAD_COLUMNS: &str = "id, kind, url, final_url, file_name, save_dir, size, downloaded, status, error,
@@ -403,6 +505,7 @@ fn row_to_item(r: &Row<'_>) -> DbResult<DownloadItem> {
         request: opt_json_col(r, 25)?,
         resume: opt_json_col(r, 26)?,
         media: opt_json_col(r, 27)?,
+        file_missing: false,
     })
 }
 
@@ -466,5 +569,36 @@ mod tests {
         db.set_setting("k", "v1").unwrap();
         db.set_setting("k", "v2").unwrap();
         assert_eq!(db.get_setting("k").unwrap().as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn statistics_survive_download_deletion_and_clear_only_clears_stats() {
+        let db = Db::open_in_memory().unwrap();
+        let item = DownloadItem {
+            id: "d1".into(),
+            url: "https://example.com/app.exe".into(),
+            file_name: "app.exe".into(),
+            save_dir: "C:/tmp".into(),
+            category: "programs".into(),
+            size: Some(2048),
+            downloaded: 2048,
+            status: Status::Completed,
+            finished_at: Some(1_700_000_000_000),
+            ..Default::default()
+        };
+        db.upsert_download(&item).unwrap();
+        db.record_stat("d1", 1_700_000_000_000, 2048, "example.com", "programs")
+            .unwrap();
+        db.delete_download("d1").unwrap();
+        assert!(db.downloads().unwrap().is_empty());
+        let rows = db.stat_rows().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].bytes, 2048);
+        assert_eq!(rows[0].host, "example.com");
+
+        db.upsert_download(&item).unwrap();
+        db.clear_statistics().unwrap();
+        assert!(db.stat_rows().unwrap().is_empty());
+        assert_eq!(db.downloads().unwrap().len(), 1);
     }
 }

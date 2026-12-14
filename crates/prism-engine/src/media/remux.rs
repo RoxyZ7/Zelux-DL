@@ -46,8 +46,11 @@ pub(crate) async fn mux(ffmpeg: &Path, inputs: &[PathBuf], out: &Path) -> Result
         1 => cmd.args(["-map", "0:v?", "-map", "0:a?"]),
         _ => cmd.args(["-map", "0:v?", "-map", "1:a?"]),
     };
-    cmd.args(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
-        .arg(out);
+    cmd.args(["-c", "copy", "-movflags", "+faststart"]);
+    if knows_movie_timescale(ffmpeg).await {
+        cmd.args(["-movie_timescale", "1000"]);
+    }
+    cmd.args(["-f", "mp4"]).arg(out);
     let output = cmd
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -73,4 +76,17 @@ pub(crate) async fn mux(ffmpeg: &Path, inputs: &[PathBuf], out: &Path) -> Result
         });
     }
     Ok(())
+}
+
+async fn knows_movie_timescale(ffmpeg: &Path) -> bool {
+    let Ok(out) = command(ffmpeg)
+        .args(["-hide_banner", "-h", "muxer=mp4"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stdout).contains("movie_timescale")
 }

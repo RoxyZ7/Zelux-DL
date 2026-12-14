@@ -15,7 +15,7 @@ import { EXTENSION_VERSION, actionTimeout, detectBrowser, tabInfo, userAgent } f
 import { createMenus, handleMenuClick, initMenus, sendSingleLink } from './menus';
 import { native } from './native';
 import { initRequestTracking } from './requests';
-import { getTabMedia, initSniffer } from './sniffer';
+import { clearTab, getTabMedia, initSniffer } from './sniffer';
 import { applyAppSettings, getConnection, getState, markConnected, markFailure, onConnectionChange, updateState } from './state';
 import { downloadMedia, downloadPostMedia, openPostMediaPicker, probePostMedia, sendVideo, videoOptions } from './video';
 
@@ -120,6 +120,9 @@ async function handle(msg: InternalMessage, sender: chrome.runtime.MessageSender
       }
     case 'downloadMedia':
       await downloadMedia(msg.tabId, msg.key);
+      return { ok: true } satisfies ActionResult;
+    case 'clearMedia':
+      clearTab(msg.tabId);
       return { ok: true } satisfies ActionResult;
     case 'openPostMediaPicker':
       await openPostMediaPicker(msg.tabId);

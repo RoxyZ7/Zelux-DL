@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type MediaItem, addMedia, classifyMedia, elementMedia, elementSources, humanSize, isIgnoredMediaUrl, linkedinCommentaryPath, linkedinPostPath, mediaDetail, mediaKey, mediaLabel, postUrl, qualityFromUrl, totalSize, visibleMedia } from '../src/shared/media';
+import { type MediaItem, addMedia, classifyMedia, elementMedia, elementSources, groupMedia, humanSize, isIgnoredMediaUrl, linkedinCommentaryPath, linkedinPostPath, mediaDetail, mediaKey, mediaLabel, postUrl, qualityFromUrl, totalSize, visibleMedia } from '../src/shared/media';
 
 const LI = 'https://dms.licdn.com/playlist/vid/v2/D5610AQFKo9M0zqY2_g';
 
@@ -100,6 +100,23 @@ describe('addMedia', () => {
     for (let i = 0; i < 120; i++) list = addMedia(list, item({ key: `k${i}`, url: `u${i}` }), 100).list;
     expect(list).toHaveLength(100);
     expect(list[0]!.key).toBe('k20');
+  });
+});
+
+describe('groupMedia', () => {
+  it('groups duplicate quality streams of the same video and sorts best quality first', () => {
+    const items: MediaItem[] = [
+      item({ key: '360', url: 'https://cdn.x.com/video_360p.mp4', name: 'video_360p.mp4', quality: '360p', size: 20_000_000, ts: 1 }),
+      item({ key: '1080', url: 'https://cdn.x.com/video_1080p.mp4', name: 'video_1080p.mp4', quality: '1080p', size: 90_000_000, ts: 2 }),
+      item({ key: '720', url: 'https://cdn.x.com/video_720p.mp4', name: 'video_720p.mp4', quality: '720p', size: 45_000_000, ts: 3 }),
+      item({ key: 'other', url: 'https://cdn.x.com/trailer.mp4', name: 'trailer.mp4', size: 10_000_000, ts: 4 }),
+    ];
+    const groups = groupMedia(items);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]!.items.map((x) => x.quality)).toEqual(['1080p', '720p', '360p']);
+    expect(groups[0]!.title).toBe('video.mp4');
+    expect(groups[1]!.items).toHaveLength(1);
+    expect(groups[1]!.title).toBe('trailer.mp4');
   });
 });
 

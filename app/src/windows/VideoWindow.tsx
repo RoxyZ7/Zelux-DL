@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Checkbox, Segmented, Switch, TextField } from "../components/Controls";
 import { openMenuAt } from "../components/MenuHost";
 import { WindowFrame } from "../components/WindowFrame";
@@ -7,7 +7,7 @@ import { api, type PlaylistEntry, type VideoChoice, type VideoProbe } from "../l
 import { formatBytes, formatClock, hostOf } from "../lib/format";
 import { t, tk } from "../lib/i18n";
 import { useApp } from "../lib/store";
-import { displayName } from "../lib/present";
+import { canonicalYouTubeKey, displayName, shortYouTubeLabel } from "../lib/present";
 import { initialMediaSelection, isSinglePostMediaUrl, mediaSelectionKey } from "../lib/socialPost";
 import type { SniffedStream, StartMode, VideoCapture } from "../lib/types";
 import { attempt, toast } from "../lib/ui";
@@ -60,6 +60,7 @@ export default function VideoWindow({ id }: { id: string }) {
   const [more, setMore] = useState(false);
   const [entries, setEntries] = useState<Set<string>>(new Set());
   const [subs, setSubs] = useState(settings?.video.embedSubtitles ?? false);
+  const [autoSubs, setAutoSubs] = useState(settings?.video.autoSubtitles ?? false);
   const [langs, setLangs] = useState(settings?.video.subtitleLangs ?? "en.*");
   const [thumb, setThumb] = useState(settings?.video.embedThumbnail ?? true);
   const [meta, setMeta] = useState(settings?.video.embedMetadata ?? true);
@@ -69,15 +70,41 @@ export default function VideoWindow({ id }: { id: string }) {
   const [oneByOne, setOneByOne] = useState(false);
   const [busy, setBusy] = useState(false);
   const [usePostSession, setUsePostSession] = useState(false);
+  const [probeStates, setProbeStates] = useState<Record<number, "pending" | "done" | "error">>({});
+  const probeCancelledRef = useRef(false);
   // The container set in Settings › Video & streams (MP4, MKV or WebM).
   const container = (["mp4", "mkv", "webm"] as const).find((c) => c === settings?.video.container) ?? "mp4";
   const containerName = container === "webm" ? "WebM" : container.toUpperCase();
+  const isCustomList = Boolean(cap?.urls?.length);
 
   useEffect(() => {
     void (async () => {
       const c = await attempt(api.getVideo(id), t("Could not load the video"));
       if (!c) return setError(t("This video request is no longer available."));
       setCap(c);
+      if (c.urls?.length) {
+        probeCancelledRef.current = false;
+        setProbeStates({});
+        const initialEntries: PlaylistEntry[] = c.urls.map((url) => ({
+          id: canonicalYouTubeKey(url),
+          url,
+          title: null,
+          duration: null,
+          thumbnail: null,
+        }));
+        setProbe({
+          kind: "playlist",
+          id: "youtube-list",
+          title: null,
+          webpageUrl: c.pageUrl,
+          extractor: "youtube",
+          entries: initialEntries,
+        });
+        const pref = settings?.video.preferredHeight ?? 1080;
+        setChoice(pref > 1080 ? "best" : pref >= 1080 ? "v1080" : "v720");
+        setEntries(initialMediaSelection(initialEntries.map((e, i) => mediaSelectionKey(e.url, i)), false));
+        return;
+      }
       try {
         const post = isSinglePostMediaUrl(c.pageUrl);
         const p = await api.probeVideo(c.pageUrl, post && !usePostSession ? undefined : c.cookies, c.userAgent);
@@ -97,12 +124,60 @@ export default function VideoWindow({ id }: { id: string }) {
     })();
   }, [id, settings?.video.preferredHeight, usePostSession]);
 
+  useEffect(() => {
+    const urls = cap?.urls;
+    if (!urls?.length) return;
+    let cancelled = false;
+    let next = 0;
+    const worker = async () => {
+      while (!cancelled && !probeCancelledRef.current) {
+        const idx = next++;
+        if (idx >= urls.length) return;
+        try {
+          const p = await api.probeVideo(urls[idx]);
+          if (cancelled || probeCancelledRef.current) return;
+          const info = p.kind === "video" ? p : null;
+          const plist = p.kind === "playlist" ? p : null;
+          setProbe((prev) => {
+            if (!prev || prev.kind !== "playlist") return prev;
+            const nextEntries = prev.entries.slice();
+            const cur = nextEntries[idx];
+            if (!cur) return prev;
+            nextEntries[idx] = {
+              ...cur,
+              title: info?.title ?? plist?.title ?? cur.title,
+              thumbnail: info?.thumbnail ?? plist?.entries[0]?.thumbnail ?? cur.thumbnail,
+              duration: info?.duration ?? cur.duration,
+            };
+            return { ...prev, entries: nextEntries };
+          });
+          setProbeStates((prev) => ({ ...prev, [idx]: "done" }));
+        } catch {
+          if (cancelled || probeCancelledRef.current) return;
+          setProbeStates((prev) => ({ ...prev, [idx]: "error" }));
+        }
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(2, urls.length) }, () => worker()));
+    return () => {
+      cancelled = true;
+    };
+  }, [cap?.id]);
+
   const playlistAudioFormat = (["mp3", "m4a", "opus", "flac"] as const).find((value) => value === settings?.video.audioFormat) ?? "mp3";
   const audioName = probe?.kind === "playlist" ? playlistAudioFormat.toUpperCase() : "MP3";
   const choices = useMemo(() => probe?.kind === "video" ? probe.choices : PLAYLIST_CHOICES.map((c) => c.kind === "audio" ? { ...c, audioFormat: playlistAudioFormat, audioBitrateKbps: playlistAudioFormat === "mp3" ? 320 : undefined, label: audioName } : c), [probe, playlistAudioFormat, audioName]);
   const { video, mp3 } = useMemo(() => splitChoices(choices), [choices]);
   const picked = format === "mp3" ? mp3 : video.find((c) => c.id === choice) ?? video[0];
-  const subLangs = useMemo(() => (probe?.kind === "video" ? Object.keys(probe.subtitles ?? {}) : []), [probe]);
+  const subSummary = useMemo(() => {
+    if (probe?.kind !== "video" || !probe.subtitles) return { langs: [] as string[], autoOnly: false };
+    if (Array.isArray(probe.subtitles)) {
+      const manual = Array.from(new Set(probe.subtitles.filter((s) => !s.auto).map((s) => s.lang)));
+      const auto = Array.from(new Set(probe.subtitles.filter((s) => s.auto).map((s) => s.lang)));
+      return manual.length ? { langs: manual, autoOnly: false } : { langs: auto, autoOnly: auto.length > 0 };
+    }
+    return { langs: Object.keys(probe.subtitles), autoOnly: false };
+  }, [probe]);
   const named = (probe?.kind === "video" ? probe.title : probe?.kind === "playlist" ? probe.title : null) ?? cap?.title;
   // The English fallback goes to the core; only the shown one is translated.
   const title = named ?? "Video";
@@ -110,6 +185,7 @@ export default function VideoWindow({ id }: { id: string }) {
 
   const confirm = async (mode: StartMode) => {
     if (!cap || !picked) return;
+    probeCancelledRef.current = true;
     setBusy(true);
     if (postMedia && probe?.kind === "playlist") {
       const selected = probe.entries.flatMap((entry, i) =>
@@ -135,6 +211,7 @@ export default function VideoWindow({ id }: { id: string }) {
           container,
           audioFormat: probe?.kind === "playlist" ? playlistAudioFormat : "mp3",
           embedSubtitles: subs,
+          autoSubtitles: subs && autoSubs,
           subLangs: langs.split(/[\s,]+/).filter(Boolean),
           embedThumbnail: thumb,
           embedMetadata: meta,
@@ -159,7 +236,9 @@ export default function VideoWindow({ id }: { id: string }) {
     if (n !== undefined) void win.close();
   };
   const canConfirm = !!picked && !busy && (probe?.kind !== "playlist" || entries.size > 0);
+  const probedCount = Object.values(probeStates).filter((s) => s === "done" || s === "error").length;
   const cancel = () => {
+    probeCancelledRef.current = true;
     if (cap) void api.cancelVideo(cap.id);
     void win.close();
   };
@@ -168,20 +247,36 @@ export default function VideoWindow({ id }: { id: string }) {
     <WindowFrame kind="video" title={t("Download video")} icon={<Icon name="video" size={17} className="text-accent" />} onClose={cancel} className="video">
       <div className="wbody">
         <div className="vhead">
-          <span className="vthumb" style={probe?.kind === "video" && probe.thumbnail ? { backgroundImage: `url("${probe.thumbnail}")` } : undefined}>
-            {probe?.kind === "video" && probe.duration ? <span className="thumb__dur">{formatClock(probe.duration)}</span> : null}
-            {!probe && !error && <span className="vthumb__shimmer" />}
+          <span
+            className={`vthumb${isCustomList ? " vthumb--stack" : ""}`}
+            style={!isCustomList && probe?.kind === "video" && probe.thumbnail ? { backgroundImage: `url("${probe.thumbnail}")` } : undefined}
+          >
+            {isCustomList ? (
+              <Icon name="video" size={28} />
+            ) : (
+              <>
+                {probe?.kind === "video" && probe.duration ? <span className="thumb__dur">{formatClock(probe.duration)}</span> : null}
+                {!probe && !error && <span className="vthumb__shimmer" />}
+              </>
+            )}
           </span>
           <div className="vhead__txt">
-            <b>{named ?? t("Video")}</b>
+            <b>{isCustomList ? t("YouTube links ({count})", { count: cap!.urls!.length }) : (named ?? t("Video"))}</b>
             <small>
-              {probe?.kind === "video"
-                ? [probe.uploader ?? probe.channel, probe.isLive ? t("Live") : null, hostOf(cap?.pageUrl)].filter(Boolean).join(" · ")
-                : probe?.kind === "playlist"
-                  ? isSinglePostMediaUrl(cap?.pageUrl ?? "")
-                    ? t("Post media · {count} items", { count: probe.entries.length })
-                    : t("Playlist · {count} videos", { count: probe.entries.length })
-                  : hostOf(cap?.pageUrl)}
+              {isCustomList
+                ? [
+                    t("{count} YouTube videos detected", { count: cap!.urls!.length }),
+                    cap?.duplicatesRemoved ? t("{count} duplicate removed", { count: cap.duplicatesRemoved }) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : probe?.kind === "video"
+                  ? [probe.uploader ?? probe.channel, probe.isLive ? t("Live") : null, hostOf(cap?.pageUrl)].filter(Boolean).join(" · ")
+                  : probe?.kind === "playlist"
+                    ? isSinglePostMediaUrl(cap?.pageUrl ?? "")
+                      ? t("Post media · {count} items", { count: probe.entries.length })
+                      : t("Playlist · {count} videos", { count: probe.entries.length })
+                    : hostOf(cap?.pageUrl)}
             </small>
           </div>
         </div>
@@ -201,7 +296,16 @@ export default function VideoWindow({ id }: { id: string }) {
           </div>
         )}
 
-        {probe?.kind === "playlist" && <Playlist entries={probe.entries} checked={entries} onChange={setEntries} />}
+        {probe?.kind === "playlist" && (
+          <Playlist
+            entries={probe.entries}
+            checked={entries}
+            onChange={setEntries}
+            isCustomList={isCustomList}
+            probeStates={isCustomList ? probeStates : undefined}
+            probedCount={probedCount}
+          />
+        )}
         {postMedia && (
           <div className="vopt">
             <Checkbox checked={usePostSession} onChange={setUsePostSession}>
@@ -270,13 +374,25 @@ export default function VideoWindow({ id }: { id: string }) {
           <div className="vopts">
             <div className="vopt">
               <span>
-                <Icon name="subtitle" size={15} /> {t("Subtitles")} {subLangs.length ? <em>({subLangs.slice(0, 6).join(", ")})</em> : null}
+                <Icon name="subtitle" size={15} /> {t("Subtitles")}{" "}
+                {subSummary.langs.length ? (
+                  <em>
+                    ({subSummary.langs.slice(0, 6).join(", ")}
+                    {subSummary.autoOnly ? ` · ${t("auto")}` : ""})
+                  </em>
+                ) : null}
               </span>
               <div className="inline">
                 {subs && <TextField value={langs} onChange={setLangs} label={t("Subtitle languages")} mono />}
                 <Switch checked={subs} label={t("Embed subtitles")} onChange={setSubs} />
               </div>
             </div>
+            {subs && (
+              <div className="vopt vopt--sub">
+                <span>{t("Include auto-generated subtitles")}</span>
+                <Switch checked={autoSubs} label={t("Auto-generated subtitles")} onChange={setAutoSubs} />
+              </div>
+            )}
             <div className="vopt">
               <span>
                 <Icon name="thumbnail" size={15} /> {t("Embed")}
@@ -364,35 +480,65 @@ function ChoiceRow({ c, on, onPick }: { c: VideoChoice; on: boolean; onPick: () 
   );
 }
 
-function Playlist({ entries, checked, onChange }: { entries: PlaylistEntry[]; checked: Set<string>; onChange: (s: Set<string>) => void }) {
+function Playlist({
+  entries,
+  checked,
+  onChange,
+  isCustomList,
+  probeStates,
+  probedCount,
+}: {
+  entries: PlaylistEntry[];
+  checked: Set<string>;
+  onChange: (s: Set<string>) => void;
+  isCustomList?: boolean;
+  probeStates?: Record<number, "pending" | "done" | "error">;
+  probedCount?: number;
+}) {
   const all = entries.every((e, i) => checked.has(mediaSelectionKey(e.url, i)));
+  const toggleRow = (key: string) => {
+    const n = new Set(checked);
+    if (n.has(key)) n.delete(key);
+    else n.add(key);
+    onChange(n);
+  };
   return (
     <div className="plist">
       <div className="plist__head">
         <Checkbox checked={all} indeterminate={!all && checked.size > 0} onChange={(v) => onChange(new Set(v ? entries.map((e, i) => mediaSelectionKey(e.url, i)) : []))}>
           {t("{count} of {total} selected", { count: checked.size, total: entries.length })}
         </Checkbox>
+        {isCustomList && probedCount !== undefined && probedCount < entries.length && (
+          <span className="plist__status" aria-live="polite">
+            <Icon name="retry" size={12} className="anim-spin" /> {t("Reading titles… {done}/{total}", { done: probedCount, total: entries.length })}
+          </span>
+        )}
       </div>
       <div className="plist__rows">
-        {entries.map((e, i) => (
-          <div
-            key={mediaSelectionKey(e.url, i)}
-            className="plist__row"
-            onClick={() => {
-              const n = new Set(checked);
-              const key = mediaSelectionKey(e.url, i);
-              if (n.has(key)) n.delete(key);
-              else n.add(key);
-              onChange(n);
-            }}
-          >
-            <Checkbox checked={checked.has(mediaSelectionKey(e.url, i))} label={t("Select {name}", { name: e.title ?? e.url })} onChange={() => undefined} />
-            <span className="tnum text-tertiary">{i + 1}</span>
-            <span className="thumb" style={e.thumbnail ? { backgroundImage: `url("${e.thumbnail}")` } : undefined} />
-            <span className="ellipsis">{e.title ?? e.url}</span>
-            <span className="tnum text-tertiary">{formatClock(e.duration)}</span>
-          </div>
-        ))}
+        {entries.map((e, i) => {
+          const key = mediaSelectionKey(e.url, i);
+          const state = probeStates?.[i];
+          const label = e.title ?? (isCustomList ? shortYouTubeLabel(e.url) : e.url);
+          return (
+            <div key={key} className={`plist__row${state === "error" ? " is-probe-err" : ""}`} onClick={() => toggleRow(key)}>
+              <Checkbox checked={checked.has(key)} label={t("Select {name}", { name: e.title ?? e.url })} onChange={() => toggleRow(key)} />
+              <span className="tnum text-tertiary">{i + 1}</span>
+              <span className="thumb" style={e.thumbnail ? { backgroundImage: `url("${e.thumbnail}")` } : undefined}>
+                {isCustomList && !e.thumbnail && (
+                  state === "error" ? (
+                    <Icon name="warning" size={14} className="text-warning" />
+                  ) : state !== "done" ? (
+                    <span className="vthumb__shimmer" />
+                  ) : null
+                )}
+              </span>
+              <span className={`ellipsis${!e.title && isCustomList ? " t-mono" : ""}`} title={state === "error" ? t("Could not read title") : (e.title ?? e.url)}>
+                {label}
+              </span>
+              <span className="tnum text-tertiary">{e.duration ? formatClock(e.duration) : isCustomList ? "--:--" : ""}</span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

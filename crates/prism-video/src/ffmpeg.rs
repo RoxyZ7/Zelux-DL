@@ -323,7 +323,12 @@ pub fn build_ffmpeg_args(job: &PostProcess, inp: &FfmpegInputs, out_tmp: &Path) 
                         format!("{}k", conv.bitrate_kbps.unwrap_or(256)),
                     ]);
                 }
-                a.extend([s("-movflags"), s("+faststart")]);
+                a.extend([
+                    s("-movflags"),
+                    s("+faststart"),
+                    s("-movie_timescale"),
+                    s("1000"),
+                ]);
             }
             AudioFormat::Opus => {
                 if is_opus(src_codec) && conv.bitrate_kbps.is_none() {
@@ -429,7 +434,12 @@ pub fn build_ffmpeg_args(job: &PostProcess, inp: &FfmpegInputs, out_tmp: &Path) 
     }
     push_meta_maps(&mut a, job, meta, true);
     if container == Container::Mp4 {
-        a.extend([s("-movflags"), s("+faststart")]);
+        a.extend([
+            s("-movflags"),
+            s("+faststart"),
+            s("-movie_timescale"),
+            s("1000"),
+        ]);
     }
     let fmt = match container {
         Container::Mp4 => "mp4",
@@ -700,7 +710,10 @@ pub(crate) async fn postprocess(
         thumbnail: thumbnail.clone(),
         ffmetadata: ffmeta,
     };
-    let args = build_ffmpeg_args(&job_eff, &inputs, &out_tmp);
+    let mut args = build_ffmpeg_args(&job_eff, &inputs, &out_tmp);
+    if args.iter().any(|a| a == "-movie_timescale") && !knows_movie_timescale(ffmpeg).await {
+        strip_movie_timescale(&mut args);
+    }
     let stage = if audio_only {
         Stage::ExtractingAudio
     } else {
@@ -761,4 +774,25 @@ pub(crate) async fn postprocess(
         });
     }
     Ok(job.output_path.clone())
+}
+
+async fn knows_movie_timescale(ffmpeg: &Path) -> bool {
+    let Ok(out) = process::run_capture(
+        crate::tools::Tool::Ffmpeg,
+        ffmpeg,
+        ["-hide_banner", "-h", "muxer=mp4"],
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stdout).contains("movie_timescale")
+}
+
+fn strip_movie_timescale(args: &mut Vec<String>) {
+    if let Some(pos) = args.iter().position(|a| a == "-movie_timescale") {
+        let end = (pos + 2).min(args.len());
+        args.drain(pos..end);
+    }
 }
